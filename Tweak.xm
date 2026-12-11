@@ -11,14 +11,15 @@
 static BOOL g_AutoScanEnabled = YES;
 static BOOL g_ScanFields = YES;
 static BOOL g_ScanMethods = YES;
+static BOOL g_OnlyActiveInstances = YES;
 
 static BOOL g_ModFeature1 = NO;
 static BOOL g_ModFeature2 = NO;
 static BOOL g_ModFeature3 = NO;
 
 static int g_CurrentTab = 0;
-static int g_PriorityMode = 0;
-static int g_ScanClassLimit = 180;
+static int g_PriorityMode = 0; // 0: Character/Mob/HP, 1: Combat/Skill/Map, 2: All
+static int g_ScanClassLimit = 320;
 static int g_ScanSuccessCount = 0;
 
 static NSString *g_SearchKeyword = @"";
@@ -29,7 +30,7 @@ static uintptr_t g_TargetModuleBase = 0;
 static NSString *g_TargetModuleName = @"MainBinary";
 
 // ==========================================
-// 2. IL2CPP RUNTIME API & SCANNER
+// 2. IL2CPP RUNTIME API & SCANNER MỞ RỘNG
 // ==========================================
 typedef void Il2CppDomain;
 typedef void Il2CppAssembly;
@@ -138,13 +139,19 @@ static BOOL MatchesActiveFilters(const char *className) {
     }
 
     if (g_PriorityMode == 0) {
-        const char *keys[] = { "Player", "Role", "Actor", "Character", "Unit", "Health", "Hp", "Pawn", "Controller" };
+        const char *keys[] = {
+            "Ninja", "Shinobi", "Role", "Actor", "Hero", "Char", "Player",
+            "Monster", "Mob", "Enemy", "Unit", "Health", "Hp", "Stat", "Pawn"
+        };
         for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
             if (strcasestr(className, keys[i])) return YES;
         }
         return NO;
     } else if (g_PriorityMode == 1) {
-        const char *keys[] = { "Battle", "Fight", "Combat", "Skill", "Damage", "Weapon", "Attack", "Net", "Room", "Match" };
+        const char *keys[] = {
+            "Battle", "Fight", "Combat", "Skill", "Damage", "Weapon", "Attack",
+            "Map", "Zone", "Scene", "Bag", "Item", "Task", "Quest"
+        };
         for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
             if (strcasestr(className, keys[i])) return YES;
         }
@@ -156,8 +163,9 @@ static BOOL MatchesActiveFilters(const char *className) {
 static BOOL IsInterestingFieldName(const char *name) {
     if (!name) return NO;
     const char *keys[] = {
-        "hp", "health", "maxHp", "speed", "pos", "position", "team", "camp",
-        "dead", "alive", "id", "dmg", "damage", "atk", "def", "cd", "cool", "mp", "mana"
+        "hp", "health", "maxHp", "mp", "mana", "chakra", "speed", "pos",
+        "position", "team", "camp", "dead", "alive", "id", "dmg", "damage",
+        "atk", "def", "cd", "cool", "lv", "level", "exp"
     };
     for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
         if (strcasestr(name, keys[i])) return YES;
@@ -168,8 +176,9 @@ static BOOL IsInterestingFieldName(const char *name) {
 static BOOL IsInterestingMethodName(const char *name) {
     if (!name) return NO;
     const char *keys[] = {
-        "Update", "FixedUpdate", "LateUpdate", "GetHealth", "SetHealth", "GetSpeed",
-        "SetSpeed", "TakeDamage", "ApplyDamage", "Attack", "Cast", "Move", "GetPosition"
+        "Update", "FixedUpdate", "LateUpdate", "GetHealth", "SetHealth",
+        "GetSpeed", "SetSpeed", "TakeDamage", "ApplyDamage", "Attack",
+        "Cast", "UseSkill", "Move", "GetPosition"
     };
     for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
         if (strcasestr(name, keys[i])) return YES;
@@ -216,9 +225,9 @@ static void RunAutoFindOffsetsScan(void) {
     }
 
     const MethodInfo *findObjects = ResolveFindObjectsOfType();
-    NSMutableArray<NSString *> *reportLines = [NSMutableArray array];
+    NSMutableArray<NSString *> *activeLines = [NSMutableArray array];
+    NSMutableArray<NSString *> *zeroLines = [NSMutableArray array];
     int scanned = 0;
-    int matchedCount = 0;
 
     for (size_t i = 0; i < asmCount; i++) {
         const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
@@ -251,60 +260,73 @@ static void RunAutoFindOffsetsScan(void) {
                 }
             }
 
-            if (instCount > 0 || g_PriorityMode == 2) {
-                matchedCount++;
-                NSMutableString *entry = [NSMutableString stringWithFormat:@"[%s] inst=%u", clsName, instCount];
-
-                if (g_ScanFields && p_class_get_fields && p_field_get_name && p_field_get_offset) {
-                    void *fIter = NULL;
-                    FieldInfo *field = NULL;
-                    int fShown = 0;
-                    while ((field = p_class_get_fields(klass, &fIter)) != NULL && fShown < 4) {
-                        const char *fName = p_field_get_name(field);
-                        if (IsInterestingFieldName(fName)) {
-                            size_t off = p_field_get_offset(field);
-                            [entry appendFormat:@" | %s=+0x%zx", fName, off];
-                            fShown++;
-                        }
-                    }
-                }
-
-                if (g_ScanMethods && p_class_get_methods && p_method_get_name) {
-                    void *mIter = NULL;
-                    const MethodInfo *method = NULL;
-                    int mShown = 0;
-                    while ((method = p_class_get_methods(klass, &mIter)) != NULL && mShown < 3) {
-                        const char *mName = p_method_get_name(method);
-                        if (IsInterestingMethodName(mName)) {
-                            uintptr_t rawPtr = *(uintptr_t *)method;
-                            if (rawPtr > g_TargetModuleBase && g_TargetModuleBase > 0) {
-                                [entry appendFormat:@" | %s()@RVA:0x%lx", mName, (unsigned long)(rawPtr - g_TargetModuleBase)];
-                            } else {
-                                [entry appendFormat:@" | %s()", mName];
-                            }
-                            mShown++;
-                        }
-                    }
-                }
-
-                NSLog(@"[ModScan] %@", entry);
-                [reportLines addObject:entry];
-                if (reportLines.count >= 12) break;
+            if (g_OnlyActiveInstances && instCount == 0 && g_PriorityMode != 2) {
+                continue;
             }
+
+            NSMutableString *entry = [NSMutableString stringWithFormat:@"[%s] inst=%u", clsName, instCount];
+
+            if (g_ScanFields && p_class_get_fields && p_field_get_name && p_field_get_offset) {
+                void *fIter = NULL;
+                FieldInfo *field = NULL;
+                int fShown = 0;
+                while ((field = p_class_get_fields(klass, &fIter)) != NULL && fShown < 4) {
+                    const char *fName = p_field_get_name(field);
+                    if (IsInterestingFieldName(fName)) {
+                        size_t off = p_field_get_offset(field);
+                        [entry appendFormat:@" | %s=+0x%zx", fName, off];
+                        fShown++;
+                    }
+                }
+            }
+
+            if (g_ScanMethods && p_class_get_methods && p_method_get_name) {
+                void *mIter = NULL;
+                const MethodInfo *method = NULL;
+                int mShown = 0;
+                while ((method = p_class_get_methods(klass, &mIter)) != NULL && mShown < 3) {
+                    const char *mName = p_method_get_name(method);
+                    if (IsInterestingMethodName(mName)) {
+                        uintptr_t rawPtr = *(uintptr_t *)method;
+                        if (rawPtr > g_TargetModuleBase && g_TargetModuleBase > 0) {
+                            [entry appendFormat:@" | %s()@RVA:0x%lx", mName, (unsigned long)(rawPtr - g_TargetModuleBase)];
+                        } else {
+                            [entry appendFormat:@" | %s()", mName];
+                        }
+                        mShown++;
+                    }
+                }
+            }
+
+            NSLog(@"[ModScan] %@", entry);
+            if (instCount > 0) {
+                [activeLines addObject:entry];
+            } else {
+                [zeroLines addObject:entry];
+            }
+
+            if (activeLines.count + zeroLines.count >= 14) break;
         }
-        if (scanned > g_ScanClassLimit || reportLines.count >= 12) break;
+        if (scanned > g_ScanClassLimit || activeLines.count + zeroLines.count >= 14) break;
     }
 
+    NSMutableArray<NSString *> *merged = [NSMutableArray array];
+    [merged addObjectsFromArray:activeLines];
+    if (!g_OnlyActiveInstances || activeLines.count < 6) {
+        [merged addObjectsFromArray:zeroLines];
+    }
+
+    int matchedCount = (int)merged.count;
     g_ScanSuccessCount++;
     g_ScanBannerStatus = [NSString stringWithFormat:@"Scan #%d: Đã quét thành công (%d khớp)",
                           g_ScanSuccessCount, matchedCount];
     g_LastScanSummary = [NSString stringWithFormat:@"ĐÃ QUÉT THÀNH CÔNG (#%d) | %@ (0x%lx) | %d class",
                          g_ScanSuccessCount, g_TargetModuleName, (unsigned long)g_TargetModuleBase, scanned];
 
-    if (reportLines.count == 0) {
-        g_FoundOffsetsText = @"Đã quét thành công nhưng không có class nào khớp bộ lọc hiện tại.";
+    if (merged.count == 0) {
+        g_FoundOffsetsText = @"Đã quét thành công nhưng chưa có class khớp (thử tắt [Chỉ Inst > 0] hoặc nhập từ khóa tìm kiếm).";
     } else {
-        g_FoundOffsetsText = [reportLines componentsJoinedByString:@"\n"];
+        g_FoundOffsetsText = [merged componentsJoinedByString:@"\n"];
     }
 }
 
@@ -503,7 +525,7 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     CGFloat sw = landRect.size.width;
     CGFloat sh = landRect.size.height;
     CGFloat panelW = MIN(640.0f, MAX(480.0f, sw - 64.0f));
-    CGFloat panelH = MIN(340.0f, MAX(250.0f, sh - 48.0f));
+    CGFloat panelH = MIN(350.0f, MAX(255.0f, sh - 44.0f));
 
     g_MainPanel = [[UIView alloc] initWithFrame:CGRectMake((sw - panelW) * 0.5f, (sh - panelH) * 0.5f, panelW, panelH)];
     g_MainPanel.backgroundColor = [UIColor colorWithRed:0.06f green:0.07f blue:0.09f alpha:0.96f];
@@ -615,29 +637,30 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     leftCard.layer.borderColor = [UIColor colorWithWhite:0.18f alpha:1.0f].CGColor;
     [rightCol addSubview:leftCard];
 
-    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 1" y:8 isOn:g_ModFeature1 action:@selector(toggleMod1:)];
-    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 2" y:38 isOn:g_ModFeature2 action:@selector(toggleMod2:)];
-    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 3" y:68 isOn:g_ModFeature3 action:@selector(toggleMod3:)];
-    [self addSwitchRowTo:leftCard title:@"Tự Động Quét" y:98 isOn:g_AutoScanEnabled action:@selector(toggleAutoScan:)];
-    [self addSwitchRowTo:leftCard title:@"Quét Field Offset" y:128 isOn:g_ScanFields action:@selector(toggleScanFields:)];
-    [self addSwitchRowTo:leftCard title:@"Quét Method RVA" y:158 isOn:g_ScanMethods action:@selector(toggleScanMethods:)];
+    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 1" y:4 isOn:g_ModFeature1 action:@selector(toggleMod1:)];
+    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 2" y:32 isOn:g_ModFeature2 action:@selector(toggleMod2:)];
+    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 3" y:60 isOn:g_ModFeature3 action:@selector(toggleMod3:)];
+    [self addSwitchRowTo:leftCard title:@"Chỉ Inst > 0" y:88 isOn:g_OnlyActiveInstances action:@selector(toggleOnlyActive:)];
+    [self addSwitchRowTo:leftCard title:@"Tự Động Quét" y:116 isOn:g_AutoScanEnabled action:@selector(toggleAutoScan:)];
+    [self addSwitchRowTo:leftCard title:@"Quét Field Offset" y:144 isOn:g_ScanFields action:@selector(toggleScanFields:)];
+    [self addSwitchRowTo:leftCard title:@"Quét Method RVA" y:172 isOn:g_ScanMethods action:@selector(toggleScanMethods:)];
 
-    UILabel *limitTitle = [[UILabel alloc] initWithFrame:CGRectMake(12, 190, 120, 18)];
+    UILabel *limitTitle = [[UILabel alloc] initWithFrame:CGRectMake(12, 202, 120, 16)];
     limitTitle.text = @"Giới hạn Class";
     limitTitle.textColor = [UIColor lightGrayColor];
-    limitTitle.font = [UIFont systemFontOfSize:11];
+    limitTitle.font = [UIFont systemFontOfSize:10.5f];
     [leftCard addSubview:limitTitle];
 
-    g_LimitValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(halfW - 60, 190, 48, 18)];
+    g_LimitValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(halfW - 60, 202, 48, 16)];
     g_LimitValueLabel.text = [NSString stringWithFormat:@"%d", g_ScanClassLimit];
     g_LimitValueLabel.textColor = [UIColor systemBlueColor];
-    g_LimitValueLabel.font = [UIFont boldSystemFontOfSize:11];
+    g_LimitValueLabel.font = [UIFont boldSystemFontOfSize:10.5f];
     g_LimitValueLabel.textAlignment = NSTextAlignmentRight;
     [leftCard addSubview:g_LimitValueLabel];
 
-    UISlider *limitSlider = [[UISlider alloc] initWithFrame:CGRectMake(12, 210, halfW - 24, 20)];
+    UISlider *limitSlider = [[UISlider alloc] initWithFrame:CGRectMake(12, 220, halfW - 24, 20)];
     limitSlider.minimumValue = 40.0f;
-    limitSlider.maximumValue = 400.0f;
+    limitSlider.maximumValue = 500.0f;
     limitSlider.value = (float)g_ScanClassLimit;
     limitSlider.tintColor = [UIColor systemBlueColor];
     [limitSlider addTarget:self action:@selector(limitChanged:) forControlEvents:UIControlEventValueChanged];
@@ -650,7 +673,7 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     rightCard.layer.borderColor = [UIColor colorWithWhite:0.18f alpha:1.0f].CGColor;
     [rightCol addSubview:rightCard];
 
-    NSArray<NSString *> *modes = @[ @"Role/HP", @"Combat", @"All" ];
+    NSArray<NSString *> *modes = @[ @"Role/Mob", @"Combat", @"All" ];
     g_ModeButtons = [NSMutableArray array];
     CGFloat mBtnW = (halfW - 32.0f) / 3.0f;
     for (int m = 0; m < 3; m++) {
@@ -690,15 +713,15 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
 }
 
 - (void)addSwitchRowTo:(UIView *)parent title:(NSString *)title y:(CGFloat)y isOn:(BOOL)isOn action:(SEL)sel {
-    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12, y + 3, parent.bounds.size.width - 72, 20)];
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12, y + 3, parent.bounds.size.width - 72, 18)];
     lbl.text = title;
     lbl.textColor = [UIColor whiteColor];
-    lbl.font = [UIFont systemFontOfSize:11];
+    lbl.font = [UIFont systemFontOfSize:10.5f];
     [parent addSubview:lbl];
 
     UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
-    sw.center = CGPointMake(parent.bounds.size.width - 30, y + 13);
-    sw.transform = CGAffineTransformMakeScale(0.7f, 0.7f);
+    sw.center = CGPointMake(parent.bounds.size.width - 30, y + 12);
+    sw.transform = CGAffineTransformMakeScale(0.68f, 0.68f);
     sw.on = isOn;
     sw.onTintColor = [UIColor systemBlueColor];
     [sw addTarget:self action:sel forControlEvents:UIControlEventValueChanged];
@@ -719,7 +742,7 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
                      alignment:UIControlContentHorizontalAlignmentLeft];
     }
 
-    NSArray<NSString *> *modes = @[ @"Role/HP", @"Combat", @"All" ];
+    NSArray<NSString *> *modes = @[ @"Role/Mob", @"Combat", @"All" ];
     for (UIButton *mb in g_ModeButtons) {
         BOOL active = (mb.tag == g_PriorityMode);
         NSString *mTitle = (mb.tag >= 0 && mb.tag < (NSInteger)modes.count) ? modes[mb.tag] : @"";
@@ -767,6 +790,7 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
 - (void)toggleMod1:(UISwitch *)sender { g_ModFeature1 = sender.isOn; }
 - (void)toggleMod2:(UISwitch *)sender { g_ModFeature2 = sender.isOn; }
 - (void)toggleMod3:(UISwitch *)sender { g_ModFeature3 = sender.isOn; }
+- (void)toggleOnlyActive:(UISwitch *)sender { g_OnlyActiveInstances = sender.isOn; }
 - (void)toggleAutoScan:(UISwitch *)sender { g_AutoScanEnabled = sender.isOn; }
 - (void)toggleScanFields:(UISwitch *)sender { g_ScanFields = sender.isOn; }
 - (void)toggleScanMethods:(UISwitch *)sender { g_ScanMethods = sender.isOn; }
