@@ -14,6 +14,8 @@
 // ============================================================================
 #define ENABLE_SAFE_HOOKS 1
 #define EXPECTED_TEXT_SIZE 0x3DF4000ULL
+#define IL2CPP_SEC_START   0x15918B8ULL
+#define IL2CPP_SEC_SIZE    0x20A64C4ULL
 
 // --- Nhân vật (Char) ---
 #define RVA_CHAR_SET_HP             0x168DCA4
@@ -81,7 +83,7 @@
 #define OFF_SKILL_MANA_USE          0x40
 
 // ============================================================================
-// 2. TRẠNG THÁI MOD & TIỆN ÍCH KIỂM TRA VÙNG NHỚ
+// 2. TRẠNG THÁI MOD & TIỆN ÍCH KIỂM TRA VÙNG NHỚ / IL2CPP
 // ============================================================================
 static uintptr_t g_base = 0;
 static uint64_t g_textSize = 0;
@@ -121,7 +123,17 @@ static inline bool SafeReadI32(void *obj, uintptr_t offset, int32_t *outVal) {
     return true;
 }
 
-static bool IsAddressExecutable(uintptr_t addr, vm_prot_t *outProt) {
+static NSString *FormatProtString(vm_prot_t prot) {
+    char buf[4] = {
+        (prot & VM_PROT_READ) ? 'r' : '-',
+        (prot & VM_PROT_WRITE) ? 'w' : '-',
+        (prot & VM_PROT_EXECUTE) ? 'x' : '-',
+        '\0'
+    };
+    return [NSString stringWithUTF8String:buf] ?: @"---";
+}
+
+static bool QueryRegionProt(uintptr_t addr, vm_prot_t *outProt) {
     vm_address_t regionAddr = (vm_address_t)addr;
     vm_size_t regionSize = 0;
     vm_region_basic_info_data_64_t info;
@@ -137,7 +149,17 @@ static bool IsAddressExecutable(uintptr_t addr, vm_prot_t *outProt) {
                                     &objectName);
     if (kr != KERN_SUCCESS) return false;
     if (outProt) *outProt = info.protection;
-    return (addr >= regionAddr) && (addr < (regionAddr + regionSize)) && ((info.protection & VM_PROT_EXECUTE) != 0);
+    return true;
+}
+
+static NSString *SectionTagForRva(uint64_t rva) {
+    if (rva >= IL2CPP_SEC_START && rva < (IL2CPP_SEC_START + IL2CPP_SEC_SIZE)) {
+        return @"il2cpp";
+    }
+    if (rva >= 0x4000ULL && rva < IL2CPP_SEC_START) {
+        return @"__text";
+    }
+    return @"other";
 }
 
 #if ENABLE_SAFE_HOOKS
@@ -453,16 +475,19 @@ static void RunAutoFindAndHook(void) {
 
     NSMutableString *logBuilder = [NSMutableString string];
     uint64_t effectiveTextSize = (g_textSize > 0) ? g_textSize : EXPECTED_TEXT_SIZE;
-    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n__TEXT Sz: 0x%llx | Note: mObj->MonsterGame\n",
-     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base, (unsigned long long)effectiveTextSize];
+    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n__TEXT: 0x%llx | il2cpp: 0x%llx+0x%llx\n",
+     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base,
+     (unsigned long long)effectiveTextSize, (unsigned long long)IL2CPP_SEC_START, (unsigned long long)IL2CPP_SEC_SIZE];
 
     for (size_t i = 0; i < count; i++) {
         uintptr_t targetAddr = g_base + targets[i].rva;
         BOOL inRange = ((uint64_t)targets[i].rva < effectiveTextSize);
         vm_prot_t prot = 0;
-        BOOL execOk = inRange && IsAddressExecutable(targetAddr, &prot);
+        BOOL hasRegion = QueryRegionProt(targetAddr, &prot);
+        NSString *protStr = hasRegion ? FormatProtString(prot) : @"err";
+        NSString *secName = SectionTagForRva((uint64_t)targets[i].rva);
 
-        if (execOk && *targets[i].origFn == NULL && targets[i].rva != 0) {
+        if (inRange && *targets[i].origFn == NULL && targets[i].rva != 0) {
             MSHookFunction((void *)targetAddr, targets[i].hookFn, targets[i].origFn);
         }
         if (*targets[i].origFn != NULL) {
@@ -470,17 +495,11 @@ static void RunAutoFindAndHook(void) {
             hookedNow++;
         }
 
-        NSString *statusText = @"FAIL/0";
-        if (targets[i].ok) {
-            statusText = @"OK";
-        } else if (!inRange) {
-            statusText = @"OUT_RANGE";
-        } else if (!execOk) {
-            statusText = @"NO_EXEC";
-        }
-
-        [logBuilder appendFormat:@"• %@ (0x%lx): %@\n",
+        NSString *statusText = targets[i].ok ? @"OK" : (inRange ? @"FAIL/0" : @"OUT_RANGE");
+        [logBuilder appendFormat:@"• %@ [%@/%@] (0x%lx): %@\n",
          targets[i].label,
+         secName,
+         protStr,
          (unsigned long)targets[i].rva,
          statusText];
     }
@@ -676,8 +695,8 @@ static UIImage *HomeTabPngIcon(void) {
     [self.menuBtn addGestureRecognizer:pan];
     [rootVC.view addSubview:self.menuBtn];
 
-    CGFloat panelW = MIN(550.0, bounds.size.width - 96.0);
-    CGFloat panelH = MIN(284.0, bounds.size.height - 24.0);
+    CGFloat panelW = MIN(560.0, bounds.size.width - 96.0);
+    CGFloat panelH = MIN(288.0, bounds.size.height - 24.0);
     self.panel = [[UIView alloc] initWithFrame:CGRectMake(84, 34, panelW, panelH)];
     self.panel.backgroundColor = blackPanelBg;
     self.panel.layer.cornerRadius = 12.0;
@@ -786,7 +805,7 @@ static UIImage *HomeTabPngIcon(void) {
     [self.homeInfoColumn addSubview:self.homeStatusLabel];
 
     CGFloat halfGap = 8.0;
-    CGFloat modColW = (contentW - halfGap) * 0.44;
+    CGFloat modColW = (contentW - halfGap) * 0.42;
     CGFloat logColW = contentW - halfGap - modColW;
 
     self.modControlsColumn = [[UIView alloc] initWithFrame:CGRectMake(contentX, bodyY, modColW, bodyH)];
@@ -816,7 +835,7 @@ static UIImage *HomeTabPngIcon(void) {
     self.rvaLogLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 22, logColW - 16, bodyH - 28)];
     self.rvaLogLabel.numberOfLines = 0;
     self.rvaLogLabel.textColor = [UIColor colorWithRed:0.86 green:0.78 blue:1.0 alpha:1.0];
-    self.rvaLogLabel.font = [UIFont monospacedSystemFontOfSize:8.0 weight:UIFontWeightRegular];
+    self.rvaLogLabel.font = [UIFont monospacedSystemFontOfSize:7.5 weight:UIFontWeightRegular];
     self.rvaLogLabel.text = g_rvaLogStr;
     [self.modRvaLogColumn addSubview:self.rvaLogLabel];
 
