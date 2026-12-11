@@ -1,1 +1,10 @@
 
+Package: com.embin21.ks
+Name: KS
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: Runtime IL2CPP scanner and mod toggle overlay for iOS
+Maintainer: EmBin
+Author: EmBin
+Section: Tweaks
+Depends: mobilesubstrate
