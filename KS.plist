@@ -1,1 +1,8 @@
 
+{
+    Filter = {
+        Bundles = (
+            "com.g4m.hocvienninja"
+        );
+    };
+}
