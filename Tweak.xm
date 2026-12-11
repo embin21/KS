@@ -41,6 +41,7 @@ typedef void (*fn_void_self_t)(void *);
 typedef void (*fn_void_self_i32_t)(void *, int32_t);
 typedef int32_t (*fn_i32_self_t)(void *);
 
+#if ENABLE_SAFE_HOOKS
 static fn_void_self_t orig_updateDamage = NULL;
 static fn_void_self_t orig_attackOtherInRange = NULL;
 static fn_void_self_t orig_doInjure0 = NULL;
@@ -52,11 +53,13 @@ static fn_void_self_i32_t orig_tickInt = NULL;
 
 static void hook_updateDamage(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
+    if (g_modBuffDame && self) { /* áp dụng sau khi xác nhận offset/class */ }
     if (orig_updateDamage) orig_updateDamage(self);
 }
 
 static void hook_attackOtherInRange(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
+    if (g_modMana && self) { /* áp dụng sau khi xác nhận offset/class */ }
     if (orig_attackOtherInRange) orig_attackOtherInRange(self);
 }
 
@@ -86,6 +89,7 @@ static int32_t hook_getMaxHP(void *self) {
 
 static void hook_tickUpdate(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
+    if (g_modSpeed && self) { /* áp dụng sau khi xác nhận offset/class */ }
     if (orig_tickUpdate) orig_tickUpdate(self);
 }
 
@@ -96,6 +100,7 @@ static void hook_tickInt(void *self, int32_t dt) {
     else if (g_modSpeed) outDt = dt + (dt / 2);
     if (orig_tickInt) orig_tickInt(self, outDt);
 }
+#endif
 
 static NSString *ShortModuleNameFromPath(const char *path, NSString *fallback) {
     if (!path) return fallback;
@@ -123,6 +128,7 @@ static uintptr_t DetectGameBase(void) {
     return (uintptr_t)_dyld_get_image_header((uint32_t)chosenIdx);
 }
 
+#if ENABLE_SAFE_HOOKS
 typedef struct {
     NSString *label;
     uintptr_t rva;
@@ -130,14 +136,16 @@ typedef struct {
     void **origFn;
     BOOL ok;
 } SafeTargetHook;
+#endif
 
 static void RunAutoFindAndHook(void) {
 #if !ENABLE_SAFE_HOOKS
     if (g_base == 0) g_base = DetectGameBase();
+    g_hookedTotal = 0;
+    g_hookAttemptCount = 8;
     g_runtimeReportStr = [NSString stringWithFormat:@"UI Only (Base: %@ 0x%lx)",
                           g_baseNameStr, (unsigned long)g_base];
     g_rvaLogStr = @"ENABLE_SAFE_HOOKS = 0\nĐã tắt hook để kiểm tra UI không văng.";
-    return;
 #else
     if (g_base == 0) {
         g_base = DetectGameBase();
