@@ -1,4 +1,3 @@
-
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
@@ -7,17 +6,31 @@
 #import <stdint.h>
 
 // ==========================================
-// 1. TRẠNG THÁI SCAN & DEBUG
+// 1. BIẾN TRẠNG THÁI MOD & SCAN
 // ==========================================
-static BOOL g_AutoScan = YES;
-static int g_autoRefreshCount = 0;
-static uint32_t g_dyldImageCount = 0;
-static NSString *g_mainImageName = @"Main: --";
-static NSString *g_scannedClassesSummary = @"Scan: Chua quet";
-static NSString *g_autoStatusSummary = @"Auto: San sang";
+static BOOL g_AutoScanEnabled = YES;
+static BOOL g_ScanFields = YES;
+static BOOL g_ScanMethods = YES;
+
+// Các cờ chức năng mod để bạn gắn logic/offset sau khi quét
+static BOOL g_ModFeature1 = NO;
+static BOOL g_ModFeature2 = NO;
+static BOOL g_ModFeature3 = NO;
+
+static int g_CurrentTab = 0; // 0: Scanner & Mod, 1: Offset Log, 2: Mod Toggles, 3: Info
+static int g_PriorityMode = 0; // 0: Role/HP, 1: Combat, 2: All
+static int g_ScanClassLimit = 180;
+static int g_ScanSuccessCount = 0;
+
+static NSString *g_SearchKeyword = @"";
+static NSString *g_ScanBannerStatus = @"Scan: Chưa quét";
+static NSString *g_LastScanSummary = @"Sẵn sàng quét. Bấm [Scan Now] để dò class & offset.";
+static NSString *g_FoundOffsetsText = @"Chưa có dữ liệu quét.";
+static uintptr_t g_TargetModuleBase = 0;
+static NSString *g_TargetModuleName = @"MainBinary";
 
 // ==========================================
-// 2. IL2CPP RUNTIME RESOLVER & SCANNER
+// 2. IL2CPP RUNTIME API & SCANNER
 // ==========================================
 typedef void Il2CppDomain;
 typedef void Il2CppAssembly;
@@ -27,6 +40,7 @@ typedef void Il2CppType;
 typedef void Il2CppObject;
 typedef void Il2CppArray;
 typedef void MethodInfo;
+typedef void FieldInfo;
 
 typedef Il2CppDomain* (*fn_il2cpp_domain_get)(void);
 typedef const Il2CppAssembly** (*fn_il2cpp_domain_get_assemblies)(const Il2CppDomain* domain, size_t* size);
@@ -39,10 +53,15 @@ typedef const char* (*fn_il2cpp_class_get_name)(Il2CppClass* klass);
 typedef const Il2CppType* (*fn_il2cpp_class_get_type)(Il2CppClass* klass);
 typedef Il2CppObject* (*fn_il2cpp_type_get_object)(const Il2CppType* type);
 typedef const MethodInfo* (*fn_il2cpp_class_get_method_from_name)(Il2CppClass* klass, const char* name, int argsCount);
+typedef const MethodInfo* (*fn_il2cpp_class_get_methods)(Il2CppClass* klass, void** iter);
+typedef const char* (*fn_il2cpp_method_get_name)(const MethodInfo* method);
+typedef FieldInfo* (*fn_il2cpp_class_get_fields)(Il2CppClass* klass, void** iter);
+typedef const char* (*fn_il2cpp_field_get_name)(FieldInfo* field);
+typedef size_t (*fn_il2cpp_field_get_offset)(FieldInfo* field);
 typedef Il2CppObject* (*fn_il2cpp_runtime_invoke)(const MethodInfo* method, void* obj, void** params, Il2CppObject** exc);
 typedef uint32_t (*fn_il2cpp_array_length)(Il2CppArray* array);
 
-static BOOL g_il2cppApiReady = NO;
+static BOOL g_Il2CppReady = NO;
 static fn_il2cpp_domain_get p_domain_get = NULL;
 static fn_il2cpp_domain_get_assemblies p_domain_get_assemblies = NULL;
 static fn_il2cpp_assembly_get_image p_assembly_get_image = NULL;
@@ -54,11 +73,16 @@ static fn_il2cpp_class_get_name p_class_get_name = NULL;
 static fn_il2cpp_class_get_type p_class_get_type = NULL;
 static fn_il2cpp_type_get_object p_type_get_object = NULL;
 static fn_il2cpp_class_get_method_from_name p_class_get_method_from_name = NULL;
+static fn_il2cpp_class_get_methods p_class_get_methods = NULL;
+static fn_il2cpp_method_get_name p_method_get_name = NULL;
+static fn_il2cpp_class_get_fields p_class_get_fields = NULL;
+static fn_il2cpp_field_get_name p_field_get_name = NULL;
+static fn_il2cpp_field_get_offset p_field_get_offset = NULL;
 static fn_il2cpp_runtime_invoke p_runtime_invoke = NULL;
 static fn_il2cpp_array_length p_array_length = NULL;
 
-static void InitIl2CppScanAPI(void) {
-    if (g_il2cppApiReady) return;
+static void InitIl2CppAPI(void) {
+    if (g_Il2CppReady) return;
 
     p_domain_get = (fn_il2cpp_domain_get)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
     p_domain_get_assemblies = (fn_il2cpp_domain_get_assemblies)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
@@ -71,134 +95,135 @@ static void InitIl2CppScanAPI(void) {
     p_class_get_type = (fn_il2cpp_class_get_type)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
     p_type_get_object = (fn_il2cpp_type_get_object)dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
     p_class_get_method_from_name = (fn_il2cpp_class_get_method_from_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+    p_class_get_methods = (fn_il2cpp_class_get_methods)dlsym(RTLD_DEFAULT, "il2cpp_class_get_methods");
+    p_method_get_name = (fn_il2cpp_method_get_name)dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
+    p_class_get_fields = (fn_il2cpp_class_get_fields)dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
+    p_field_get_name = (fn_il2cpp_field_get_name)dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
+    p_field_get_offset = (fn_il2cpp_field_get_offset)dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
     p_runtime_invoke = (fn_il2cpp_runtime_invoke)dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
     p_array_length = (fn_il2cpp_array_length)dlsym(RTLD_DEFAULT, "il2cpp_array_length");
 
     if (p_domain_get && p_domain_get_assemblies && p_assembly_get_image &&
         p_image_get_name && p_image_get_class_count && p_image_get_class &&
         p_class_get_name && p_class_get_type && p_type_get_object &&
-        p_class_get_method_from_name && p_runtime_invoke && p_array_length) {
-        g_il2cppApiReady = YES;
+        p_runtime_invoke && p_array_length) {
+        g_Il2CppReady = YES;
     }
 }
 
-static void RefreshLoadedModulesInfo(void) {
-    g_dyldImageCount = _dyld_image_count();
-    const char *mainExe = _dyld_get_image_name(0);
-    if (mainExe) {
-        const char *baseName = strrchr(mainExe, '/');
-        g_mainImageName = [NSString stringWithUTF8String:(baseName ? baseName + 1 : mainExe)];
+static void ResolveTargetModuleBase(void) {
+    g_TargetModuleBase = (uintptr_t)_dyld_get_image_header(0);
+    const char *exe0 = _dyld_get_image_name(0);
+    if (exe0) {
+        const char *slash = strrchr(exe0, '/');
+        g_TargetModuleName = [NSString stringWithUTF8String:(slash ? slash + 1 : exe0)];
     }
-    for (uint32_t i = 0; i < g_dyldImageCount; i++) {
-        const char *imgName = _dyld_get_image_name(i);
-        if (imgName && strstr(imgName, "UnityFramework")) {
-            g_mainImageName = @"UnityFramework";
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (name && strstr(name, "UnityFramework") != NULL) {
+            g_TargetModuleBase = (uintptr_t)_dyld_get_image_header(i);
+            g_TargetModuleName = @"UnityFramework";
             break;
         }
     }
 }
 
-static BOOL ContainsScanKeyword(const char *str) {
-    if (!str) return NO;
-    const char *keywords[] = {
-        "Role", "Actor", "Entity", "Unit", "Player", "Character", "Npc", "Monster",
-        "Skill", "Buff", "Bag", "Item", "Task", "Quest", "Scene", "Map", "Net", "UIManager"
-    };
-    size_t count = sizeof(keywords) / sizeof(keywords[0]);
-    for (size_t i = 0; i < count; i++) {
-        if (strcasestr(str, keywords[i]) != NULL) {
-            return YES;
+static BOOL MatchesActiveFilters(const char *className) {
+    if (!className) return NO;
+
+    if (g_SearchKeyword.length > 0) {
+        NSString *clsStr = [NSString stringWithUTF8String:className];
+        if ([clsStr rangeOfString:g_SearchKeyword options:NSCaseInsensitiveSearch].location == NSNotFound) {
+            return NO;
         }
+    }
+
+    if (g_PriorityMode == 0) {
+        const char *keys[] = { "Player", "Role", "Actor", "Character", "Unit", "Health", "Hp", "Pawn", "Controller" };
+        for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
+            if (strcasestr(className, keys[i])) return YES;
+        }
+        return NO;
+    } else if (g_PriorityMode == 1) {
+        const char *keys[] = { "Battle", "Fight", "Combat", "Skill", "Damage", "Weapon", "Attack", "Net", "Room", "Match" };
+        for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
+            if (strcasestr(className, keys[i])) return YES;
+        }
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL IsInterestingFieldName(const char *name) {
+    if (!name) return NO;
+    const char *keys[] = {
+        "hp", "health", "maxHp", "speed", "pos", "position", "team", "camp",
+        "dead", "alive", "id", "dmg", "damage", "atk", "def", "cd", "cool", "mp", "mana"
+    };
+    for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
+        if (strcasestr(name, keys[i])) return YES;
     }
     return NO;
 }
 
-static const MethodInfo* GetFindObjectsOfTypeMethod(void) {
-    InitIl2CppScanAPI();
-    if (!g_il2cppApiReady || !p_domain_get || !p_domain_get_assemblies ||
-        !p_assembly_get_image || !p_image_get_name || !p_class_from_name ||
-        !p_class_get_method_from_name) {
-        return NULL;
+static BOOL IsInterestingMethodName(const char *name) {
+    if (!name) return NO;
+    const char *keys[] = {
+        "Update", "FixedUpdate", "LateUpdate", "GetHealth", "SetHealth", "GetSpeed",
+        "SetSpeed", "TakeDamage", "ApplyDamage", "Attack", "Cast", "Move", "GetPosition"
+    };
+    for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
+        if (strcasestr(name, keys[i])) return YES;
     }
+    return NO;
+}
 
+static const MethodInfo* ResolveFindObjectsOfType(void) {
+    if (!p_class_from_name || !p_class_get_method_from_name) return NULL;
     Il2CppDomain *domain = p_domain_get();
-    if (!domain) return NULL;
-
     size_t asmCount = 0;
-    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
-    if (!assemblies) return NULL;
-
-    for (size_t i = 0; i < asmCount; i++) {
+    const Il2CppAssembly **assemblies = domain ? p_domain_get_assemblies(domain, &asmCount) : NULL;
+    for (size_t i = 0; assemblies && i < asmCount; i++) {
         const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
-        if (!img) continue;
-        const char *imgName = p_image_get_name(img);
+        const char *imgName = img ? p_image_get_name(img) : NULL;
         if (!imgName || strstr(imgName, "UnityEngine.CoreModule") == NULL) continue;
-
-        Il2CppClass *klass = p_class_from_name(img, "UnityEngine", "Object");
-        if (!klass) continue;
-
-        const MethodInfo *method = p_class_get_method_from_name(klass, "FindObjectsOfType", 1);
-        if (method) return method;
+        Il2CppClass *objClass = p_class_from_name(img, "UnityEngine", "Object");
+        if (objClass) {
+            const MethodInfo *m = p_class_get_method_from_name(objClass, "FindObjectsOfType", 1);
+            if (m) return m;
+        }
     }
     return NULL;
 }
 
-static void AutoRefreshScanState(void) {
-    RefreshLoadedModulesInfo();
-    if (!g_AutoScan) {
-        g_autoStatusSummary = @"Auto: OFF";
+static void RunAutoFindOffsetsScan(void) {
+    InitIl2CppAPI();
+    ResolveTargetModuleBase();
+
+    if (!g_Il2CppReady) {
+        g_ScanBannerStatus = @"Scan: Lỗi (Chưa có IL2CPP API)";
+        g_LastScanSummary = @"Quét thất bại: không tìm thấy symbol il2cpp_* trên tiến trình.";
+        g_FoundOffsetsText = @"Không thể quét vì chưa resolve được IL2CPP Runtime API.";
         return;
-    }
-
-    InitIl2CppScanAPI();
-    if (!g_il2cppApiReady) {
-        g_autoStatusSummary = @"Auto: IL2CPP chua san sang";
-        return;
-    }
-
-    Il2CppDomain *domain = p_domain_get ? p_domain_get() : NULL;
-    size_t asmCount = 0;
-    const Il2CppAssembly **assemblies = (domain && p_domain_get_assemblies) ? p_domain_get_assemblies(domain, &asmCount) : NULL;
-
-    int csharpImages = 0;
-    for (size_t i = 0; assemblies && i < asmCount; i++) {
-        const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
-        const char *imgName = img ? p_image_get_name(img) : NULL;
-        if (imgName && strstr(imgName, "Assembly-CSharp") != NULL) {
-            csharpImages++;
-        }
-    }
-
-    g_autoRefreshCount++;
-    g_autoStatusSummary = [NSString stringWithFormat:@"Auto(#%d): Asm=%zu C#=%d",
-                           g_autoRefreshCount, asmCount, csharpImages];
-}
-
-static NSString* ScanActiveRuntimeClasses(void) {
-    InitIl2CppScanAPI();
-    if (!g_il2cppApiReady) {
-        return @"Scan: Khong tim thay IL2CPP API";
     }
 
     Il2CppDomain *domain = p_domain_get();
-    if (!domain) {
-        return @"Scan: Domain NULL";
-    }
-
-    const MethodInfo *findObjectsMethod = GetFindObjectsOfTypeMethod();
     size_t asmCount = 0;
-    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
+    const Il2CppAssembly **assemblies = domain ? p_domain_get_assemblies(domain, &asmCount) : NULL;
     if (!assemblies) {
-        return @"Scan: Assembly NULL";
+        g_ScanBannerStatus = @"Scan: Lỗi (Domain/Assembly NULL)";
+        g_LastScanSummary = @"Quét thất bại: không lấy được danh sách Assembly.";
+        return;
     }
 
-    NSMutableArray<NSString *> *hits = [NSMutableArray array];
-    int checkedClasses = 0;
+    const MethodInfo *findObjects = ResolveFindObjectsOfType();
+    NSMutableArray<NSString *> *reportLines = [NSMutableArray array];
+    int scanned = 0;
+    int matchedCount = 0;
 
     for (size_t i = 0; i < asmCount; i++) {
         const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
         if (!img) continue;
-
         const char *imgName = p_image_get_name(img);
         if (!imgName || strstr(imgName, "Assembly-CSharp") == NULL) continue;
 
@@ -208,55 +233,97 @@ static NSString* ScanActiveRuntimeClasses(void) {
             if (!klass) continue;
 
             const char *clsName = p_class_get_name(klass);
-            if (!ContainsScanKeyword(clsName)) continue;
+            if (!MatchesActiveFilters(clsName)) continue;
 
-            checkedClasses++;
-            if (checkedClasses > 240) break;
+            scanned++;
+            if (scanned > g_ScanClassLimit) break;
 
-            uint32_t instanceCount = 0;
-            if (findObjectsMethod) {
-                const Il2CppType *clsType = p_class_get_type(klass);
-                Il2CppObject *typeObj = clsType ? p_type_get_object(clsType) : NULL;
+            uint32_t instCount = 0;
+            if (findObjects) {
+                const Il2CppType *t = p_class_get_type(klass);
+                Il2CppObject *typeObj = t ? p_type_get_object(t) : NULL;
                 if (typeObj) {
                     void *args[1] = { typeObj };
                     Il2CppObject *exc = NULL;
-                    Il2CppArray *arr = (Il2CppArray *)p_runtime_invoke(findObjectsMethod, NULL, args, &exc);
+                    Il2CppArray *arr = (Il2CppArray *)p_runtime_invoke(findObjects, NULL, args, &exc);
                     if (!exc && arr) {
-                        instanceCount = p_array_length(arr);
+                        instCount = p_array_length(arr);
                     }
                 }
             }
 
-            if (instanceCount > 0) {
-                [hits addObject:[NSString stringWithFormat:@"%s(%u)", clsName, instanceCount]];
-                NSLog(@"[ScanTool] Class: %s | Instances: %u", clsName, instanceCount);
-                if (hits.count >= 8) break;
+            if (instCount > 0 || g_PriorityMode == 2) {
+                matchedCount++;
+                NSMutableString *entry = [NSMutableString stringWithFormat:@"[%s] inst=%u", clsName, instCount];
+
+                if (g_ScanFields && p_class_get_fields && p_field_get_name && p_field_get_offset) {
+                    void *fIter = NULL;
+                    FieldInfo *field = NULL;
+                    int fShown = 0;
+                    while ((field = p_class_get_fields(klass, &fIter)) != NULL && fShown < 4) {
+                        const char *fName = p_field_get_name(field);
+                        if (IsInterestingFieldName(fName)) {
+                            size_t off = p_field_get_offset(field);
+                            [entry appendFormat:@" | %s=+0x%zx", fName, off];
+                            fShown++;
+                        }
+                    }
+                }
+
+                if (g_ScanMethods && p_class_get_methods && p_method_get_name) {
+                    void *mIter = NULL;
+                    const MethodInfo *method = NULL;
+                    int mShown = 0;
+                    while ((method = p_class_get_methods(klass, &mIter)) != NULL && mShown < 3) {
+                        const char *mName = p_method_get_name(method);
+                        if (IsInterestingMethodName(mName)) {
+                            uintptr_t rawPtr = *(uintptr_t *)method;
+                            if (rawPtr > g_TargetModuleBase && g_TargetModuleBase > 0) {
+                                [entry appendFormat:@" | %s()@RVA:0x%lx", mName, (unsigned long)(rawPtr - g_TargetModuleBase)];
+                            } else {
+                                [entry appendFormat:@" | %s()", mName];
+                            }
+                            mShown++;
+                        }
+                    }
+                }
+
+                NSLog(@"[ModScan] %@", entry);
+                [reportLines addObject:entry];
+                if (reportLines.count >= 12) break;
             }
         }
-        if (checkedClasses > 240 || hits.count >= 8) break;
+        if (scanned > g_ScanClassLimit || reportLines.count >= 12) break;
     }
 
-    if (hits.count == 0) {
-        return [NSString stringWithFormat:@"Scan (%d cls): 0 instance", checkedClasses];
+    g_ScanSuccessCount++;
+    g_ScanBannerStatus = [NSString stringWithFormat:@"Scan #%d: Đã quét thành công (%d khớp)",
+                          g_ScanSuccessCount, matchedCount];
+    g_LastScanSummary = [NSString stringWithFormat:@"ĐÃ QUÉT THÀNH CÔNG (#%d) | %@ (0x%lx) | %d class",
+                         g_ScanSuccessCount, g_TargetModuleName, (unsigned long)g_TargetModuleBase, scanned];
+
+    if (reportLines.count == 0) {
+        g_FoundOffsetsText = @"Đã quét thành công nhưng không có class nào khớp bộ lọc hiện tại.";
+    } else {
+        g_FoundOffsetsText = [reportLines componentsJoinedByString:@"\n"];
     }
-    return [NSString stringWithFormat:@"Scan: %@", [hits componentsJoinedByString:@", "]];
 }
 
 // ==========================================
-// 3. GIAO DIỆN DEBUG & SCAN OVERLAY
+// 3. MENU XUYÊN CHẠM 2 CỘT (KHÔNG FOV)
 // ==========================================
-@interface ScanRootVC : UIViewController
+@interface MenuHostRootVC : UIViewController
 @end
-@implementation ScanRootVC
+@implementation MenuHostRootVC
 - (BOOL)shouldAutorotate { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
     return UIInterfaceOrientationMaskAll;
 }
 @end
 
-@interface ScanPassthroughWindow : UIWindow
+@interface PassthroughOverlayWindow : UIWindow
 @end
-@implementation ScanPassthroughWindow
+@implementation PassthroughOverlayWindow
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit == self || hit == self.rootViewController.view) {
@@ -266,212 +333,369 @@ static NSString* ScanActiveRuntimeClasses(void) {
 }
 @end
 
-static ScanPassthroughWindow *g_win = nil;
-static UIButton *g_fab = nil;
-static UIView *g_menuPanel = nil;
-static UILabel *g_debugLabel = nil;
-static UILabel *g_bannerLabel = nil;
+static PassthroughOverlayWindow *g_OverlayWin = nil;
+static UIButton *g_FabBtn = nil;
+static UIView *g_MainPanel = nil;
+static UILabel *g_TopBanner = nil;
 
-@interface DebugScanMenu : NSObject
+static UITextField *g_SearchField = nil;
+static UILabel *g_SummaryLabel = nil;
+static UITextView *g_OutputView = nil;
+static UILabel *g_LimitValueLabel = nil;
+static NSMutableArray<UIButton *> *g_NavButtons = nil;
+static NSMutableArray<UIButton *> *g_ModeButtons = nil;
+
+@interface ModScannerMenu : NSObject <UITextFieldDelegate>
 + (instancetype)shared;
-- (void)setupUI;
-- (void)toggleMenu;
-- (void)runScanNow;
+- (void)setupMenu;
+- (void)toggleMainPanel;
+- (void)triggerScan;
 - (void)handleDrag:(UIPanGestureRecognizer *)gesture;
 @end
 
-@implementation DebugScanMenu
+@implementation ModScannerMenu
 
 + (instancetype)shared {
-    static DebugScanMenu *inst = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [DebugScanMenu new]; });
-    return inst;
+    static ModScannerMenu *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [ModScannerMenu new];
+    });
+    return instance;
+}
+
+- (UIWindowScene *)activeScene {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]] &&
+            scene.activationState == UISceneActivationStateForegroundActive) {
+            return (UIWindowScene *)scene;
+        }
+    }
+    return nil;
+}
+
+- (void)setupMenu {
+    if (g_OverlayWin && g_FabBtn) return;
+
+    UIWindowScene *scene = [self activeScene];
+    if (!scene) return;
+
+    ResolveTargetModuleBase();
+    InitIl2CppAPI();
+
+    g_OverlayWin = [[PassthroughOverlayWindow alloc] initWithWindowScene:scene];
+    g_OverlayWin.windowLevel = UIWindowLevelNormal + 60;
+    g_OverlayWin.backgroundColor = [UIColor clearColor];
+    g_OverlayWin.rootViewController = [MenuHostRootVC new];
+    g_OverlayWin.rootViewController.view.backgroundColor = [UIColor clearColor];
+    g_OverlayWin.hidden = NO;
+
+    g_TopBanner = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 310, 24)];
+    g_TopBanner.backgroundColor = [UIColor colorWithRed:0.06f green:0.08f blue:0.10f alpha:0.82f];
+    g_TopBanner.textColor = [UIColor systemGreenColor];
+    g_TopBanner.font = [UIFont fontWithName:@"Menlo-Bold" size:10] ?: [UIFont boldSystemFontOfSize:10];
+    g_TopBanner.layer.cornerRadius = 6.0f;
+    g_TopBanner.layer.borderWidth = 1.0f;
+    g_TopBanner.layer.borderColor = [UIColor systemGreenColor].CGColor;
+    g_TopBanner.clipsToBounds = YES;
+    g_TopBanner.userInteractionEnabled = NO;
+    g_TopBanner.text = [NSString stringWithFormat:@" %@", g_ScanBannerStatus];
+    [g_OverlayWin.rootViewController.view addSubview:g_TopBanner];
+
+    CGFloat sw = g_OverlayWin.bounds.size.width;
+    g_FabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    g_FabBtn.frame = CGRectMake(MAX(16.0f, sw - 68.0f), 44.0f, 46.0f, 46.0f);
+    g_FabBtn.backgroundColor = [UIColor colorWithRed:0.09f green:0.10f blue:0.13f alpha:0.92f];
+    g_FabBtn.layer.cornerRadius = 23.0f;
+    g_FabBtn.layer.borderWidth = 1.5f;
+    g_FabBtn.layer.borderColor = [UIColor systemBlueColor].CGColor;
+    [g_FabBtn setTitle:@"M" forState:UIControlStateNormal];
+    [g_FabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    g_FabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    [g_FabBtn addTarget:self action:@selector(toggleMainPanel) forControlEvents:UIControlEventTouchUpInside];
+
+    UIPanGestureRecognizer *fabPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+    [g_FabBtn addGestureRecognizer:fabPan];
+    [g_OverlayWin.rootViewController.view addSubview:g_FabBtn];
 }
 
 - (void)handleDrag:(UIPanGestureRecognizer *)gesture {
-    UIView *target = gesture.view;
-    if (!target || !target.superview) return;
+    UIView *v = gesture.view;
+    if (!v || !v.superview) return;
+    CGPoint delta = [gesture translationInView:v.superview];
+    CGFloat hw = v.bounds.size.width * 0.5f;
+    CGFloat hh = v.bounds.size.height * 0.5f;
+    CGFloat mw = v.superview.bounds.size.width;
+    CGFloat mh = v.superview.bounds.size.height;
 
-    CGPoint translation = [gesture translationInView:target.superview];
-    CGPoint newCenter = CGPointMake(target.center.x + translation.x, target.center.y + translation.y);
-
-    CGFloat halfW = target.bounds.size.width * 0.5;
-    CGFloat halfH = target.bounds.size.height * 0.5;
-    CGFloat maxW = target.superview.bounds.size.width;
-    CGFloat maxH = target.superview.bounds.size.height;
-
-    newCenter.x = MAX(halfW + 6.0, MIN(maxW - halfW - 6.0, newCenter.x));
-    newCenter.y = MAX(halfH + 6.0, MIN(maxH - halfH - 6.0, newCenter.y));
-
-    target.center = newCenter;
-    [gesture setTranslation:CGPointZero inView:target.superview];
+    CGFloat nx = MAX(hw + 6.0f, MIN(mw - hw - 6.0f, v.center.x + delta.x));
+    CGFloat ny = MAX(hh + 6.0f, MIN(mh - hh - 6.0f, v.center.y + delta.y));
+    v.center = CGPointMake(nx, ny);
+    [gesture setTranslation:CGPointZero inView:v.superview];
 }
 
-- (void)refreshBanner {
-    if (!g_bannerLabel) return;
-    g_bannerLabel.text = [NSString stringWithFormat:@" %@ | Images:%u | IL2CPP:%@",
-                          g_mainImageName, g_dyldImageCount, g_il2cppApiReady ? @"OK" : @"NO"];
-}
+- (void)buildMainPanelIfNeeded {
+    if (g_MainPanel) return;
 
-- (void)refreshDebugText {
-    if (!g_debugLabel) return;
-    g_debugLabel.text = [NSString stringWithFormat:
-        @"[Debug Scan]\n%@ | Images: %u\nIL2CPP API: %@\n%@\n%@",
-        g_mainImageName, g_dyldImageCount,
-        g_il2cppApiReady ? @"Ready" : @"Not Found",
-        g_autoStatusSummary, g_scannedClassesSummary];
-}
+    CGFloat sw = g_OverlayWin.bounds.size.width;
+    CGFloat sh = g_OverlayWin.bounds.size.height;
+    CGFloat panelW = MIN(660.0f, MAX(500.0f, sw - 48.0f));
+    CGFloat panelH = MIN(360.0f, MAX(270.0f, sh - 44.0f));
 
-- (void)setupUI {
-    if (g_win && g_fab && g_fab.superview) return;
+    g_MainPanel = [[UIView alloc] initWithFrame:CGRectMake((sw - panelW) * 0.5f, (sh - panelH) * 0.5f, panelW, panelH)];
+    g_MainPanel.backgroundColor = [UIColor colorWithRed:0.06f green:0.07f blue:0.09f alpha:0.96f];
+    g_MainPanel.layer.cornerRadius = 12.0f;
+    g_MainPanel.layer.borderWidth = 1.0f;
+    g_MainPanel.layer.borderColor = [UIColor colorWithWhite:0.20f alpha:1.0f].CGColor;
+    g_MainPanel.hidden = YES;
 
-    UIWindowScene *scene = nil;
-    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
-        if ([sc isKindOfClass:[UIWindowScene class]] &&
-            sc.activationState == UISceneActivationStateForegroundActive) {
-            scene = (UIWindowScene *)sc;
-            break;
+    UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+    [g_MainPanel addGestureRecognizer:panelPan];
+
+    CGFloat sideW = 160.0f;
+
+    // Cột trái: Tiêu đề + Ô tìm kiếm + Danh mục
+    UIView *leftCol = [[UIView alloc] initWithFrame:CGRectMake(0, 0, sideW, panelH)];
+    leftCol.backgroundColor = [UIColor colorWithRed:0.08f green:0.09f blue:0.12f alpha:1.0f];
+    leftCol.layer.cornerRadius = 12.0f;
+    leftCol.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner;
+    [g_MainPanel addSubview:leftCol];
+
+    UILabel *brandTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 14, sideW - 28, 22)];
+    brandTitle.text = @"MOD & SCANNER";
+    brandTitle.textColor = [UIColor whiteColor];
+    brandTitle.font = [UIFont boldSystemFontOfSize:13];
+    [leftCol addSubview:brandTitle];
+
+    g_SearchField = [[UITextField alloc] initWithFrame:CGRectMake(12, 46, sideW - 24, 26)];
+    g_SearchField.backgroundColor = [UIColor colorWithRed:0.12f green:0.14f blue:0.18f alpha:1.0f];
+    g_SearchField.textColor = [UIColor whiteColor];
+    g_SearchField.font = [UIFont systemFontOfSize:11];
+    g_SearchField.placeholder = @"Lọc tên class...";
+    g_SearchField.layer.cornerRadius = 6.0f;
+    g_SearchField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 26)];
+    g_SearchField.leftViewMode = UITextFieldViewModeAlways;
+    g_SearchField.returnKeyType = UIReturnKeyDone;
+    g_SearchField.delegate = self;
+    [g_SearchField addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
+    [leftCol addSubview:g_SearchField];
+
+    NSArray<NSString *> *tabs = @[ @"Scanner & Mod", @"Log Offset", @"Chức Năng Mod", @"Trạng Thái" ];
+    g_NavButtons = [NSMutableArray array];
+    for (int i = 0; i < (int)tabs.count; i++) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.frame = CGRectMake(10, 84 + i * 34.0f, sideW - 20, 28.0f);
+        btn.tag = i;
+        btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        btn.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
+        btn.titleLabel.font = [UIFont systemFontOfSize:11.5f weight:UIFontWeightMedium];
+        btn.layer.cornerRadius = 6.0f;
+        [btn setTitle:tabs[i] forState:UIControlStateNormal];
+        [btn addTarget:self action:@selector(selectTab:) forControlEvents:UIControlEventTouchUpInside];
+        [leftCol addSubview:btn];
+        [g_NavButtons addObject:btn];
+    }
+
+    // Cột phải: Nút Scan Now + Thông báo trạng thái + 2 thẻ chức năng
+    CGFloat rightX = sideW + 10.0f;
+    CGFloat rightW = panelW - rightX - 10.0f;
+    UIView *rightCol = [[UIView alloc] initWithFrame:CGRectMake(rightX, 10, rightW, panelH - 20)];
+    [g_MainPanel addSubview:rightCol];
+
+    UILabel *topHeader = [[UILabel alloc] initWithFrame:CGRectMake(4, 0, rightW - 120, 24)];
+    topHeader.text = @"Auto Offset & Mod Controls";
+    topHeader.textColor = [UIColor whiteColor];
+    topHeader.font = [UIFont boldSystemFontOfSize:13.5f];
+    [rightCol addSubview:topHeader];
+
+    UIButton *scanNowBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    scanNowBtn.frame = CGRectMake(rightW - 118, -2, 86, 26);
+    scanNowBtn.backgroundColor = [UIColor systemBlueColor];
+    [scanNowBtn setTitle:@"Scan Now" forState:UIControlStateNormal];
+    [scanNowBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    scanNowBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    scanNowBtn.layer.cornerRadius = 6.0f;
+    [scanNowBtn addTarget:self action:@selector(triggerScan) forControlEvents:UIControlEventTouchUpInside];
+    [rightCol addSubview:scanNowBtn];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.frame = CGRectMake(rightW - 26, -2, 26, 26);
+    [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor lightGrayColor] forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    [closeBtn addTarget:self action:@selector(toggleMainPanel) forControlEvents:UIControlEventTouchUpInside];
+    [rightCol addSubview:closeBtn];
+
+    g_SummaryLabel = [[UILabel alloc] initWithFrame:CGRectMake(4, 26, rightW - 8, 18)];
+    g_SummaryLabel.text = g_LastScanSummary;
+    g_SummaryLabel.textColor = [UIColor systemGreenColor];
+    g_SummaryLabel.font = [UIFont fontWithName:@"Menlo-Bold" size:10] ?: [UIFont boldSystemFontOfSize:10];
+    [rightCol addSubview:g_SummaryLabel];
+
+    CGFloat cardTop = 48.0f;
+    CGFloat cardH = rightCol.bounds.size.height - cardTop;
+    CGFloat halfW = (rightW - 10.0f) * 0.5f;
+
+    // Thẻ trái: Các nút chức năng mod & cấu hình quét
+    UIView *leftCard = [[UIView alloc] initWithFrame:CGRectMake(0, cardTop, halfW, cardH)];
+    leftCard.backgroundColor = [UIColor colorWithRed:0.09f green:0.11f blue:0.14f alpha:1.0f];
+    leftCard.layer.cornerRadius = 8.0f;
+    leftCard.layer.borderWidth = 1.0f;
+    leftCard.layer.borderColor = [UIColor colorWithWhite:0.18f alpha:1.0f].CGColor;
+    [rightCol addSubview:leftCard];
+
+    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 1" y:8 isOn:g_ModFeature1 action:@selector(toggleMod1:)];
+    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 2" y:40 isOn:g_ModFeature2 action:@selector(toggleMod2:)];
+    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 3" y:72 isOn:g_ModFeature3 action:@selector(toggleMod3:)];
+    [self addSwitchRowTo:leftCard title:@"Tự Động Quét" y:104 isOn:g_AutoScanEnabled action:@selector(toggleAutoScan:)];
+    [self addSwitchRowTo:leftCard title:@"Quét Field Offset" y:136 isOn:g_ScanFields action:@selector(toggleScanFields:)];
+    [self addSwitchRowTo:leftCard title:@"Quét Method RVA" y:168 isOn:g_ScanMethods action:@selector(toggleScanMethods:)];
+
+    UILabel *limitTitle = [[UILabel alloc] initWithFrame:CGRectMake(12, 202, 120, 18)];
+    limitTitle.text = @"Giới hạn Class";
+    limitTitle.textColor = [UIColor lightGrayColor];
+    limitTitle.font = [UIFont systemFontOfSize:11];
+    [leftCard addSubview:limitTitle];
+
+    g_LimitValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(halfW - 60, 202, 48, 18)];
+    g_LimitValueLabel.text = [NSString stringWithFormat:@"%d", g_ScanClassLimit];
+    g_LimitValueLabel.textColor = [UIColor systemBlueColor];
+    g_LimitValueLabel.font = [UIFont boldSystemFontOfSize:11];
+    g_LimitValueLabel.textAlignment = NSTextAlignmentRight;
+    [leftCard addSubview:g_LimitValueLabel];
+
+    UISlider *limitSlider = [[UISlider alloc] initWithFrame:CGRectMake(12, 222, halfW - 24, 22)];
+    limitSlider.minimumValue = 40.0f;
+    limitSlider.maximumValue = 400.0f;
+    limitSlider.value = (float)g_ScanClassLimit;
+    limitSlider.tintColor = [UIColor systemBlueColor];
+    [limitSlider addTarget:self action:@selector(limitChanged:) forControlEvents:UIControlEventValueChanged];
+    [leftCard addSubview:limitSlider];
+
+    // Thẻ phải: Nhóm từ khóa + Kết quả Offset/RVA
+    UIView *rightCard = [[UIView alloc] initWithFrame:CGRectMake(halfW + 10.0f, cardTop, halfW, cardH)];
+    rightCard.backgroundColor = [UIColor colorWithRed:0.09f green:0.11f blue:0.14f alpha:1.0f];
+    rightCard.layer.cornerRadius = 8.0f;
+    rightCard.layer.borderWidth = 1.0f;
+    rightCard.layer.borderColor = [UIColor colorWithWhite:0.18f alpha:1.0f].CGColor;
+    [rightCol addSubview:rightCard];
+
+    NSArray<NSString *> *modes = @[ @"Role/HP", @"Combat", @"All" ];
+    g_ModeButtons = [NSMutableArray array];
+    CGFloat mBtnW = (halfW - 32.0f) / 3.0f;
+    for (int m = 0; m < 3; m++) {
+        UIButton *mb = [UIButton buttonWithType:UIButtonTypeSystem];
+        mb.frame = CGRectMake(12 + m * (mBtnW + 4.0f), 10, mBtnW, 24);
+        mb.tag = m;
+        [mb setTitle:modes[m] forState:UIControlStateNormal];
+        mb.titleLabel.font = [UIFont boldSystemFontOfSize:10];
+        mb.layer.cornerRadius = 5.0f;
+        [mb addTarget:self action:@selector(selectMode:) forControlEvents:UIControlEventTouchUpInside];
+        [rightCard addSubview:mb];
+        [g_ModeButtons addObject:mb];
+    }
+
+    g_OutputView = [[UITextView alloc] initWithFrame:CGRectMake(10, 42, halfW - 20, cardH - 52)];
+    g_OutputView.backgroundColor = [UIColor colorWithRed:0.05f green:0.06f blue:0.08f alpha:1.0f];
+    g_OutputView.textColor = [UIColor colorWithRed:0.65f green:0.95f blue:0.75f alpha:1.0f];
+    g_OutputView.font = [UIFont fontWithName:@"Menlo" size:9.5f] ?: [UIFont systemFontOfSize:9.5f];
+    g_OutputView.editable = NO;
+    g_OutputView.layer.cornerRadius = 6.0f;
+    g_OutputView.text = g_FoundOffsetsText;
+    [rightCard addSubview:g_OutputView];
+
+    [g_OverlayWin.rootViewController.view addSubview:g_MainPanel];
+    [self refreshStyles];
+
+    [NSTimer scheduledTimerWithTimeInterval:3.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        if (g_AutoScanEnabled && g_MainPanel && !g_MainPanel.hidden) {
+            [self triggerScan];
         }
-    }
-    if (!scene) return;
-
-    RefreshLoadedModulesInfo();
-    InitIl2CppScanAPI();
-
-    if (!g_win) {
-        g_win = [[ScanPassthroughWindow alloc] initWithWindowScene:scene];
-        g_win.windowLevel = UIWindowLevelNormal + 50;
-        g_win.backgroundColor = [UIColor clearColor];
-        g_win.rootViewController = [ScanRootVC new];
-        g_win.rootViewController.view.backgroundColor = [UIColor clearColor];
-        g_win.hidden = NO;
-    }
-
-    if (!g_bannerLabel) {
-        g_bannerLabel = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 340, 24)];
-        g_bannerLabel.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:0.75];
-        g_bannerLabel.textColor = [UIColor greenColor];
-        g_bannerLabel.font = [UIFont fontWithName:@"Menlo-Bold" size:10] ?: [UIFont boldSystemFontOfSize:10];
-        g_bannerLabel.layer.cornerRadius = 6;
-        g_bannerLabel.layer.borderWidth = 1;
-        g_bannerLabel.layer.borderColor = [UIColor greenColor].CGColor;
-        g_bannerLabel.clipsToBounds = YES;
-        g_bannerLabel.userInteractionEnabled = NO;
-        [g_win.rootViewController.view addSubview:g_bannerLabel];
-    }
-
-    CGFloat screenW = g_win.bounds.size.width;
-    if (!g_fab) {
-        g_fab = [UIButton buttonWithType:UIButtonTypeCustom];
-        g_fab.frame = CGRectMake(MAX(16.0, screenW - 68.0), 46.0, 48.0, 48.0);
-        g_fab.backgroundColor = [UIColor colorWithRed:0.1 green:0.1 blue:0.12 alpha:0.85];
-        g_fab.layer.cornerRadius = 24.0;
-        g_fab.layer.borderColor = [UIColor greenColor].CGColor;
-        g_fab.layer.borderWidth = 1.5;
-        [g_fab setTitle:@"D" forState:UIControlStateNormal];
-        [g_fab setTitleColor:[UIColor greenColor] forState:UIControlStateNormal];
-        [g_fab addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
-
-        UIPanGestureRecognizer *fabPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
-        [g_fab addGestureRecognizer:fabPan];
-        [g_win.rootViewController.view addSubview:g_fab];
-    }
-
-    [self refreshBanner];
+    }];
 }
 
-- (void)toggleMenu {
-    if (!g_menuPanel) {
-        CGFloat w = 330.0, h = 290.0;
-        CGFloat sw = g_win.bounds.size.width;
-        CGFloat sh = g_win.bounds.size.height;
+- (void)addSwitchRowTo:(UIView *)parent title:(NSString *)title y:(CGFloat)y isOn:(BOOL)isOn action:(SEL)sel {
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(12, y + 3, parent.bounds.size.width - 72, 20)];
+    lbl.text = title;
+    lbl.textColor = [UIColor whiteColor];
+    lbl.font = [UIFont systemFontOfSize:11];
+    [parent addSubview:lbl];
 
-        g_menuPanel = [[UIView alloc] initWithFrame:CGRectMake((sw - w) * 0.5, (sh - h) * 0.5, w, h)];
-        g_menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.1 alpha:0.95];
-        g_menuPanel.layer.cornerRadius = 12.0;
-        g_menuPanel.layer.borderWidth = 1.0;
-        g_menuPanel.layer.borderColor = [UIColor greenColor].CGColor;
-        g_menuPanel.hidden = YES;
+    UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+    sw.center = CGPointMake(parent.bounds.size.width - 30, y + 13);
+    sw.transform = CGAffineTransformMakeScale(0.7f, 0.7f);
+    sw.on = isOn;
+    sw.onTintColor = [UIColor systemBlueColor];
+    [sw addTarget:self action:sel forControlEvents:UIControlEventValueChanged];
+    [parent addSubview:sw];
+}
 
-        UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
-        [g_menuPanel addGestureRecognizer:panelPan];
-
-        UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(12, 12, w - 60, 26)];
-        title.text = @"DEBUG SCANNER";
-        title.textColor = [UIColor greenColor];
-        title.font = [UIFont boldSystemFontOfSize:16];
-        [g_menuPanel addSubview:title];
-
-        UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        closeBtn.frame = CGRectMake(w - 46, 10, 36, 30);
-        [closeBtn setTitle:@"X" forState:UIControlStateNormal];
-        [closeBtn setTitleColor:[UIColor redColor] forState:UIControlStateNormal];
-        closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
-        [closeBtn addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
-        [g_menuPanel addSubview:closeBtn];
-
-        UILabel *lblAuto = [[UILabel alloc] initWithFrame:CGRectMake(16, 46, 180, 28)];
-        lblAuto.text = @"Auto Refresh Info";
-        lblAuto.textColor = [UIColor whiteColor];
-        lblAuto.font = [UIFont systemFontOfSize:13];
-        [g_menuPanel addSubview:lblAuto];
-
-        UISwitch *swAuto = [[UISwitch alloc] initWithFrame:CGRectMake(w - 68, 45, 51, 31)];
-        swAuto.on = g_AutoScan;
-        swAuto.onTintColor = [UIColor greenColor];
-        [swAuto addTarget:self action:@selector(toggleAuto:) forControlEvents:UIControlEventValueChanged];
-        [g_menuPanel addSubview:swAuto];
-
-        UIButton *btnScan = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnScan.frame = CGRectMake(16, 84, w - 32, 32);
-        btnScan.backgroundColor = [UIColor colorWithRed:0.14 green:0.24 blue:0.16 alpha:1.0];
-        btnScan.layer.cornerRadius = 6.0;
-        btnScan.layer.borderWidth = 1.0;
-        btnScan.layer.borderColor = [UIColor greenColor].CGColor;
-        [btnScan setTitle:@"Scan Runtime Classes" forState:UIControlStateNormal];
-        [btnScan setTitleColor:[UIColor greenColor] forState:UIControlStateNormal];
-        btnScan.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-        [btnScan addTarget:self action:@selector(runScanNow) forControlEvents:UIControlEventTouchUpInside];
-        [g_menuPanel addSubview:btnScan];
-
-        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 124, w - 32, 150)];
-        g_debugLabel.numberOfLines = 8;
-        g_debugLabel.textColor = [UIColor yellowColor];
-        g_debugLabel.font = [UIFont fontWithName:@"Courier" size:11];
-        g_debugLabel.text = @"[Debug Scan]\nDang khoi tao...";
-        [g_menuPanel addSubview:g_debugLabel];
-
-        [g_win.rootViewController.view addSubview:g_menuPanel];
-
-        [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
-            AutoRefreshScanState();
-            [self refreshBanner];
-            [self refreshDebugText];
-        }];
+- (void)refreshStyles {
+    for (UIButton *b in g_NavButtons) {
+        BOOL active = (b.tag == g_CurrentTab);
+        b.backgroundColor = active ? [UIColor systemBlueColor] : [UIColor clearColor];
+        [b setTitleColor:(active ? [UIColor whiteColor] : [UIColor lightGrayColor]) forState:UIControlStateNormal];
     }
-
-    g_menuPanel.hidden = !g_menuPanel.hidden;
-    if (!g_menuPanel.hidden) {
-        [self refreshDebugText];
-        [g_win.rootViewController.view bringSubviewToFront:g_menuPanel];
+    for (UIButton *mb in g_ModeButtons) {
+        BOOL active = (mb.tag == g_PriorityMode);
+        mb.backgroundColor = active ? [UIColor systemBlueColor] : [UIColor colorWithRed:0.14f green:0.16f blue:0.20f alpha:1.0f];
+        [mb setTitleColor:(active ? [UIColor whiteColor] : [UIColor lightGrayColor]) forState:UIControlStateNormal];
     }
 }
 
-- (void)toggleAuto:(UISwitch *)sender {
-    g_AutoScan = sender.isOn;
-    AutoRefreshScanState();
-    [self refreshBanner];
-    [self refreshDebugText];
+- (void)toggleMainPanel {
+    [self buildMainPanelIfNeeded];
+    g_MainPanel.hidden = !g_MainPanel.hidden;
+    if (!g_MainPanel.hidden) {
+        [g_OverlayWin.rootViewController.view bringSubviewToFront:g_MainPanel];
+        [self triggerScan];
+    }
 }
 
-- (void)runScanNow {
-    g_scannedClassesSummary = @"Scan: Dang quet...";
-    [self refreshDebugText];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        g_scannedClassesSummary = ScanActiveRuntimeClasses();
-        [self refreshDebugText];
-    });
+- (void)selectTab:(UIButton *)sender {
+    g_CurrentTab = (int)sender.tag;
+    [self refreshStyles];
+}
+
+- (void)selectMode:(UIButton *)sender {
+    g_PriorityMode = (int)sender.tag;
+    [self refreshStyles];
+    [self triggerScan];
+}
+
+- (void)searchChanged:(UITextField *)sender {
+    g_SearchKeyword = sender.text ?: @"";
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    [self triggerScan];
+    return YES;
+}
+
+- (void)toggleMod1:(UISwitch *)sender { g_ModFeature1 = sender.isOn; }
+- (void)toggleMod2:(UISwitch *)sender { g_ModFeature2 = sender.isOn; }
+- (void)toggleMod3:(UISwitch *)sender { g_ModFeature3 = sender.isOn; }
+- (void)toggleAutoScan:(UISwitch *)sender { g_AutoScanEnabled = sender.isOn; }
+- (void)toggleScanFields:(UISwitch *)sender { g_ScanFields = sender.isOn; }
+- (void)toggleScanMethods:(UISwitch *)sender { g_ScanMethods = sender.isOn; }
+
+- (void)limitChanged:(UISlider *)sender {
+    g_ScanClassLimit = (int)sender.value;
+    g_LimitValueLabel.text = [NSString stringWithFormat:@"%d", g_ScanClassLimit];
+}
+
+- (void)triggerScan {
+    RunAutoFindOffsetsScan();
+    if (g_TopBanner) {
+        g_TopBanner.text = [NSString stringWithFormat:@" %@", g_ScanBannerStatus];
+    }
+    if (g_SummaryLabel) {
+        g_SummaryLabel.text = g_LastScanSummary;
+    }
+    if (g_OutputView) {
+        g_OutputView.text = g_FoundOffsetsText;
+    }
 }
 
 @end
@@ -481,9 +705,8 @@ static UILabel *g_bannerLabel = nil;
 // ==========================================
 %ctor {
     @autoreleasepool {
-        NSLog(@"[ScanTool] Loaded!");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [[DebugScanMenu shared] setupUI];
+            [[ModScannerMenu shared] setupMenu];
         });
     }
 }
