@@ -19,7 +19,7 @@
 #define IL2CPP_SEC_START     0x15918B8ULL
 #define IL2CPP_SEC_SIZE      0x20A64C4ULL
 
-// RVA mặc định (dùng làm seed/fallback khi chưa khớp signature mới)
+// RVA chuẩn từ dump
 #define DEF_RVA_CHAR_SET_HP           0x168DCA4ULL
 #define DEF_RVA_CHAR_GET_HP           0x16B0308ULL
 #define DEF_RVA_CHAR_GET_MAX_HP       0x16B0310ULL
@@ -30,6 +30,8 @@
 
 #define DEF_RVA_MOB_GET_HP            0x1741FB0ULL
 #define DEF_RVA_MOB_GET_MAX_HP        0x1741FB8ULL
+#define DEF_RVA_MOB_GET_STATUS        0x173A6DCULL
+#define DEF_RVA_MOB_UPDATE            0x173A6E4ULL
 #define DEF_RVA_MOB_SET_INJURE        0x173F84CULL
 #define DEF_RVA_MOB_UPDATE_DAMAGE     0x173F3B4ULL
 #define DEF_RVA_MOB_UPDATE_ATK        0x173CC14ULL
@@ -263,6 +265,8 @@ static fn_void_p_i32_t     orig_char_setMP = NULL;
 
 static fn_i32_p_t          orig_mob_getHP = NULL;
 static fn_i32_p_t          orig_mob_getMaxHP = NULL;
+static fn_i32_p_t          orig_mob_getStatus = NULL;
+static fn_void_p_t         orig_mob_update = NULL;
 static fn_void_p_t         orig_mob_updateDamage = NULL;
 static fn_void_p_t         orig_mob_updateMonsterAttack = NULL;
 
@@ -274,17 +278,12 @@ static fn_bool_p_t         orig_skill_isCooldownTemp = NULL;
 static fn_void_p_t         orig_skill_updateAutoSkill = NULL;
 static fn_void_p_t         orig_skill_fixUpdateCharSkill = NULL;
 
-static const uint8_t kSigCharSetHp[]   = { 0xFF, 0x0F, 0x1F, 0xF8, 0xF4, 0x4F, 0x01, 0xA9 };
-static const uint8_t kMaskCharSetHp[]  = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+// Signature xác thực đúng MonsterGame.getStatus() và MonsterGame.update() từ dump
+static const uint8_t kSigMobGetStatus[]  = { 0x00, 0x40, 0x40, 0xB9, 0xC0, 0x03, 0x5F, 0xD6 };
+static const uint8_t kMaskMobGetStatus[] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
-static const uint8_t kSigCharGetHp[]   = { 0xFF, 0x43, 0x00, 0xD1, 0xF4, 0x4F, 0x01, 0xA9 };
-static const uint8_t kMaskCharGetHp[]  = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-
-static const uint8_t kSigMobGetHp[]    = { 0x00, 0x00, 0x00, 0xB9, 0xC0, 0x03, 0x5F, 0xD6 };
-static const uint8_t kMaskMobGetHp[]   = { 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-
-static const uint8_t kSigSkillIsCd[]   = { 0xFF, 0x83, 0x01, 0xD1, 0xF6, 0x57, 0x01, 0xA9 };
-static const uint8_t kMaskSkillIsCd[]  = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+static const uint8_t kSigMobUpdate[]     = { 0xFF, 0xC3, 0x01, 0xD1, 0xE9, 0x23, 0x01, 0x6D };
+static const uint8_t kMaskMobUpdate[]    = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 static void hook_char_setHP(void *self, int32_t hp0) {
     __sync_fetch_and_add(&g_hitCount, 1);
@@ -382,6 +381,22 @@ static int32_t hook_mob_getHP(void *self) {
 static int32_t hook_mob_getMaxHP(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     return orig_mob_getMaxHP ? orig_mob_getMaxHP(self) : 100;
+}
+
+static int32_t hook_mob_getStatus(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    return orig_mob_getStatus ? orig_mob_getStatus(self) : 0;
+}
+
+static void hook_mob_update(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    if (g_modBuffDame) {
+        int32_t curDame = 0;
+        if (SafeReadI32(self, g_offMobDame, &curDame) && curDame > 0 && curDame < 50000000) {
+            SafeWriteI32(self, g_offMobDame, curDame * 3);
+        }
+    }
+    if (orig_mob_update) orig_mob_update(self);
 }
 
 static void hook_mob_updateDamage(void *self) {
@@ -527,7 +542,7 @@ static void RunAutoUpdateAndHook(void) {
 #if !ENABLE_SAFE_HOOKS
     if (g_base == 0) g_base = DetectGameBase();
     g_hookedTotal = 0;
-    g_hookAttemptCount = 17;
+    g_hookAttemptCount = 19;
     g_runtimeReportStr = [NSString stringWithFormat:@"UI Mode (Base: %@ 0x%lx)",
                           g_baseNameStr, (unsigned long)g_base];
     g_rvaLogStr = @"ENABLE_SAFE_HOOKS = 0\nChưa gắn hook.";
@@ -544,23 +559,25 @@ static void RunAutoUpdateAndHook(void) {
     uint64_t effectiveTextSize = (g_textSize > 0) ? g_textSize : EXPECTED_TEXT_SIZE;
 
     AutoRvaSlot slots[] = {
-        { "cSetHP",  @"cSetHP",  DEF_RVA_CHAR_SET_HP,           0, NO, kSigCharSetHp, kMaskCharSetHp, sizeof(kSigCharSetHp), (void *)hook_char_setHP,               (void **)&orig_char_setHP,               NO },
-        { "cGetHP",  @"cGetHP",  DEF_RVA_CHAR_GET_HP,           0, NO, kSigCharGetHp, kMaskCharGetHp, sizeof(kSigCharGetHp), (void *)hook_char_getHP,               (void **)&orig_char_getHP,               NO },
-        { "cMaxHP",  @"cMaxHP",  DEF_RVA_CHAR_GET_MAX_HP,       0, NO, NULL,          NULL,           0,                   (void *)hook_char_getMaxHP,            (void **)&orig_char_getMaxHP,            NO },
-        { "cInjArg", @"cInjArg", DEF_RVA_CHAR_DO_INJURE_ARGS,   0, NO, NULL,          NULL,           0,                   (void *)hook_char_doInjureArgs,        (void **)&orig_char_doInjureArgs,        NO },
-        { "cInj0",   @"cInj0",   DEF_RVA_CHAR_DO_INJURE_0,      0, NO, NULL,          NULL,           0,                   (void *)hook_char_doInjure0,           (void **)&orig_char_doInjure0,           NO },
-        { "cSetInj", @"cSetInj", DEF_RVA_CHAR_SET_INJURE,       0, NO, NULL,          NULL,           0,                   (void *)hook_char_setInjure,           (void **)&orig_char_setInjure,           NO },
-        { "cSetMP",  @"cSetMP",  DEF_RVA_CHAR_SET_MP,           0, NO, NULL,          NULL,           0,                   (void *)hook_char_setMP,               (void **)&orig_char_setMP,               NO },
-        { "mGetHP",  @"mGetHP",  DEF_RVA_MOB_GET_HP,            0, NO, kSigMobGetHp,  kMaskMobGetHp,  sizeof(kSigMobGetHp),  (void *)hook_mob_getHP,                (void **)&orig_mob_getHP,                NO },
-        { "mMaxHP",  @"mMaxHP",  DEF_RVA_MOB_GET_MAX_HP,        0, NO, NULL,          NULL,           0,                   (void *)hook_mob_getMaxHP,            (void **)&orig_mob_getMaxHP,            NO },
-        { "mUpdDmg", @"mUpdDmg", DEF_RVA_MOB_UPDATE_DAMAGE,     0, NO, NULL,          NULL,           0,                   (void *)hook_mob_updateDamage,        (void **)&orig_mob_updateDamage,        NO },
-        { "mUpdAtk", @"mUpdAtk", DEF_RVA_MOB_UPDATE_ATK,        0, NO, NULL,          NULL,           0,                   (void *)hook_mob_updateMonsterAttack, (void **)&orig_mob_updateMonsterAttack, NO },
-        { "dart1",   @"dart1",   DEF_RVA_DART_ADD_1,            0, NO, NULL,          NULL,           0,                   (void *)hook_dart_add1,               (void **)&orig_dart_add1,               NO },
-        { "dart2",   @"dart2",   DEF_RVA_DART_ADD_2,            0, NO, NULL,          NULL,           0,                   (void *)hook_dart_add2,               (void **)&orig_dart_add2,               NO },
-        { "skCD",    @"skCD",    DEF_RVA_SKILL_IS_COOLDOWN,     0, NO, kSigSkillIsCd, kMaskSkillIsCd, sizeof(kSigSkillIsCd), (void *)hook_skill_isCooldown,        (void **)&orig_skill_isCooldown,        NO },
-        { "skCDTmp", @"skCDTmp", DEF_RVA_SKILL_IS_CD_TEMP,      0, NO, NULL,          NULL,           0,                   (void *)hook_skill_isCooldownTemp,    (void **)&orig_skill_isCooldownTemp,    NO },
-        { "skAuto",  @"skAuto",  DEF_RVA_SKILL_UPDATE_AUTO,     0, NO, NULL,          NULL,           0,                   (void *)hook_skill_updateAutoSkill,   (void **)&orig_skill_updateAutoSkill,   NO },
-        { "skFix",   @"skFix",   DEF_RVA_SKILL_FIX_UPDATE_CHAR, 0, NO, NULL,          NULL,           0,                   (void *)hook_skill_fixUpdateCharSkill,(void **)&orig_skill_fixUpdateCharSkill, NO },
+        { "cSetHP",   @"cSetHP",   DEF_RVA_CHAR_SET_HP,           0, NO, NULL,             NULL,              0,                        (void *)hook_char_setHP,               (void **)&orig_char_setHP,               NO },
+        { "cGetHP",   @"cGetHP",   DEF_RVA_CHAR_GET_HP,           0, NO, NULL,             NULL,              0,                        (void *)hook_char_getHP,               (void **)&orig_char_getHP,               NO },
+        { "cMaxHP",   @"cMaxHP",   DEF_RVA_CHAR_GET_MAX_HP,       0, NO, NULL,             NULL,              0,                        (void *)hook_char_getMaxHP,            (void **)&orig_char_getMaxHP,            NO },
+        { "cInjArg",  @"cInjArg",  DEF_RVA_CHAR_DO_INJURE_ARGS,   0, NO, NULL,             NULL,              0,                        (void *)hook_char_doInjureArgs,        (void **)&orig_char_doInjureArgs,        NO },
+        { "cInj0",    @"cInj0",    DEF_RVA_CHAR_DO_INJURE_0,      0, NO, NULL,             NULL,              0,                        (void *)hook_char_doInjure0,           (void **)&orig_char_doInjure0,           NO },
+        { "cSetInj",  @"cSetInj",  DEF_RVA_CHAR_SET_INJURE,       0, NO, NULL,             NULL,              0,                        (void *)hook_char_setInjure,           (void **)&orig_char_setInjure,           NO },
+        { "cSetMP",   @"cSetMP",   DEF_RVA_CHAR_SET_MP,           0, NO, NULL,             NULL,              0,                        (void *)hook_char_setMP,               (void **)&orig_char_setMP,               NO },
+        { "mGetHP",   @"mGetHP",   DEF_RVA_MOB_GET_HP,            0, NO, NULL,             NULL,              0,                        (void *)hook_mob_getHP,                (void **)&orig_mob_getHP,                NO },
+        { "mMaxHP",   @"mMaxHP",   DEF_RVA_MOB_GET_MAX_HP,        0, NO, NULL,             NULL,              0,                        (void *)hook_mob_getMaxHP,            (void **)&orig_mob_getMaxHP,            NO },
+        { "mStatus",  @"mStatus",  DEF_RVA_MOB_GET_STATUS,        0, NO, kSigMobGetStatus, kMaskMobGetStatus, sizeof(kSigMobGetStatus),  (void *)hook_mob_getStatus,             (void **)&orig_mob_getStatus,             NO },
+        { "mUpd",     @"mUpd",     DEF_RVA_MOB_UPDATE,            0, NO, kSigMobUpdate,    kMaskMobUpdate,    sizeof(kSigMobUpdate),     (void *)hook_mob_update,                (void **)&orig_mob_update,                NO },
+        { "mUpdDmg",  @"mUpdDmg",  DEF_RVA_MOB_UPDATE_DAMAGE,     0, NO, NULL,             NULL,              0,                        (void *)hook_mob_updateDamage,        (void **)&orig_mob_updateDamage,        NO },
+        { "mUpdAtk",  @"mUpdAtk",  DEF_RVA_MOB_UPDATE_ATK,        0, NO, NULL,             NULL,              0,                        (void *)hook_mob_updateMonsterAttack, (void **)&orig_mob_updateMonsterAttack, NO },
+        { "dart1",    @"dart1",    DEF_RVA_DART_ADD_1,            0, NO, NULL,             NULL,              0,                        (void *)hook_dart_add1,               (void **)&orig_dart_add1,               NO },
+        { "dart2",    @"dart2",    DEF_RVA_DART_ADD_2,            0, NO, NULL,             NULL,              0,                        (void *)hook_dart_add2,               (void **)&orig_dart_add2,               NO },
+        { "skCD",     @"skCD",     DEF_RVA_SKILL_IS_COOLDOWN,     0, NO, NULL,             NULL,              0,                        (void *)hook_skill_isCooldown,        (void **)&orig_skill_isCooldown,        NO },
+        { "skCDTmp",  @"skCDTmp",  DEF_RVA_SKILL_IS_CD_TEMP,      0, NO, NULL,             NULL,              0,                        (void *)hook_skill_isCooldownTemp,    (void **)&orig_skill_isCooldownTemp,    NO },
+        { "skAuto",   @"skAuto",   DEF_RVA_SKILL_UPDATE_AUTO,     0, NO, NULL,             NULL,              0,                        (void *)hook_skill_updateAutoSkill,   (void **)&orig_skill_updateAutoSkill,   NO },
+        { "skFix",    @"skFix",    DEF_RVA_SKILL_FIX_UPDATE_CHAR, 0, NO, NULL,             NULL,              0,                        (void *)hook_skill_fixUpdateCharSkill,(void **)&orig_skill_fixUpdateCharSkill, NO },
     };
 
     size_t count = sizeof(slots) / sizeof(slots[0]);
