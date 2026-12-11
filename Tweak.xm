@@ -17,7 +17,7 @@ static BOOL g_ModFeature1 = NO;
 static BOOL g_ModFeature2 = NO;
 static BOOL g_ModFeature3 = NO;
 
-static int g_CurrentTab = 0; // 0: Scanner & Mod, 1: Offset Log, 2: Mod Toggles, 3: Info
+static int g_CurrentTab = 0; // 0: Scanner & Mod, 1: Log Offset, 2: Chức Năng Mod, 3: Trạng Thái
 static int g_PriorityMode = 0; // 0: Role/HP, 1: Combat, 2: All
 static int g_ScanClassLimit = 180;
 static int g_ScanSuccessCount = 0;
@@ -374,6 +374,43 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     return nil;
 }
 
+- (void)applyButtonStyle:(UIButton *)btn
+                   title:(NSString *)title
+              background:(UIColor *)bgColor
+               textColor:(UIColor *)fgColor
+                leftPad:(CGFloat)leftPad
+                    font:(UIFont *)font
+               alignment:(UIControlContentHorizontalAlignment)align {
+    if (@available(iOS 15.0, *)) {
+        UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
+        cfg.title = title;
+        cfg.contentInsets = NSDirectionalEdgeInsetsMake(0, leftPad, 0, 6);
+        cfg.baseForegroundColor = fgColor;
+        cfg.background.backgroundColor = bgColor;
+        cfg.background.cornerRadius = btn.layer.cornerRadius;
+        if (font) {
+            UIFont *targetFont = font;
+            cfg.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *incoming) {
+                NSMutableDictionary<NSAttributedStringKey, id> *out = [incoming mutableCopy];
+                out[NSFontAttributeName] = targetFont;
+                return out;
+            };
+        }
+        btn.configuration = cfg;
+        btn.contentHorizontalAlignment = align;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [btn setTitle:title forState:UIControlStateNormal];
+        [btn setTitleColor:fgColor forState:UIControlStateNormal];
+        btn.backgroundColor = bgColor;
+        btn.contentHorizontalAlignment = align;
+        btn.titleEdgeInsets = UIEdgeInsetsMake(0, leftPad, 0, 0);
+        if (font) btn.titleLabel.font = font;
+#pragma clang diagnostic pop
+    }
+}
+
 - (void)setupMenu {
     if (g_OverlayWin && g_FabBtn) return;
 
@@ -405,13 +442,16 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     CGFloat sw = g_OverlayWin.bounds.size.width;
     g_FabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     g_FabBtn.frame = CGRectMake(MAX(16.0f, sw - 68.0f), 44.0f, 46.0f, 46.0f);
-    g_FabBtn.backgroundColor = [UIColor colorWithRed:0.09f green:0.10f blue:0.13f alpha:0.92f];
     g_FabBtn.layer.cornerRadius = 23.0f;
     g_FabBtn.layer.borderWidth = 1.5f;
     g_FabBtn.layer.borderColor = [UIColor systemBlueColor].CGColor;
-    [g_FabBtn setTitle:@"M" forState:UIControlStateNormal];
-    [g_FabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    g_FabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    [self applyButtonStyle:g_FabBtn
+                     title:@"M"
+                background:[UIColor colorWithRed:0.09f green:0.10f blue:0.13f alpha:0.92f]
+                 textColor:[UIColor whiteColor]
+                   leftPad:0
+                      font:[UIFont boldSystemFontOfSize:14]
+                 alignment:UIControlContentHorizontalAlignmentCenter];
     [g_FabBtn addTarget:self action:@selector(toggleMainPanel) forControlEvents:UIControlEventTouchUpInside];
 
     UIPanGestureRecognizer *fabPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
@@ -483,14 +523,17 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     NSArray<NSString *> *tabs = @[ @"Scanner & Mod", @"Log Offset", @"Chức Năng Mod", @"Trạng Thái" ];
     g_NavButtons = [NSMutableArray array];
     for (int i = 0; i < (int)tabs.count; i++) {
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
         btn.frame = CGRectMake(10, 84 + i * 34.0f, sideW - 20, 28.0f);
         btn.tag = i;
-        btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        btn.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
-        btn.titleLabel.font = [UIFont systemFontOfSize:11.5f weight:UIFontWeightMedium];
         btn.layer.cornerRadius = 6.0f;
-        [btn setTitle:tabs[i] forState:UIControlStateNormal];
+        [self applyButtonStyle:btn
+                         title:tabs[i]
+                    background:[UIColor clearColor]
+                     textColor:[UIColor lightGrayColor]
+                       leftPad:10
+                          font:[UIFont systemFontOfSize:11.5f weight:UIFontWeightMedium]
+                     alignment:UIControlContentHorizontalAlignmentLeft];
         [btn addTarget:self action:@selector(selectTab:) forControlEvents:UIControlEventTouchUpInside];
         [leftCol addSubview:btn];
         [g_NavButtons addObject:btn];
@@ -508,21 +551,29 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     topHeader.font = [UIFont boldSystemFontOfSize:13.5f];
     [rightCol addSubview:topHeader];
 
-    UIButton *scanNowBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButton *scanNowBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     scanNowBtn.frame = CGRectMake(rightW - 118, -2, 86, 26);
-    scanNowBtn.backgroundColor = [UIColor systemBlueColor];
-    [scanNowBtn setTitle:@"Scan Now" forState:UIControlStateNormal];
-    [scanNowBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    scanNowBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
     scanNowBtn.layer.cornerRadius = 6.0f;
+    [self applyButtonStyle:scanNowBtn
+                     title:@"Scan Now"
+                background:[UIColor systemBlueColor]
+                 textColor:[UIColor whiteColor]
+                   leftPad:0
+                      font:[UIFont boldSystemFontOfSize:11]
+                 alignment:UIControlContentHorizontalAlignmentCenter];
     [scanNowBtn addTarget:self action:@selector(triggerScan) forControlEvents:UIControlEventTouchUpInside];
     [rightCol addSubview:scanNowBtn];
 
-    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     closeBtn.frame = CGRectMake(rightW - 26, -2, 26, 26);
-    [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
-    [closeBtn setTitleColor:[UIColor lightGrayColor] forState:UIControlStateNormal];
-    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    closeBtn.layer.cornerRadius = 6.0f;
+    [self applyButtonStyle:closeBtn
+                     title:@"✕"
+                background:[UIColor clearColor]
+                 textColor:[UIColor lightGrayColor]
+                   leftPad:0
+                      font:[UIFont boldSystemFontOfSize:13]
+                 alignment:UIControlContentHorizontalAlignmentCenter];
     [closeBtn addTarget:self action:@selector(toggleMainPanel) forControlEvents:UIControlEventTouchUpInside];
     [rightCol addSubview:closeBtn];
 
@@ -584,12 +635,17 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     g_ModeButtons = [NSMutableArray array];
     CGFloat mBtnW = (halfW - 32.0f) / 3.0f;
     for (int m = 0; m < 3; m++) {
-        UIButton *mb = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButton *mb = [UIButton buttonWithType:UIButtonTypeCustom];
         mb.frame = CGRectMake(12 + m * (mBtnW + 4.0f), 10, mBtnW, 24);
         mb.tag = m;
-        [mb setTitle:modes[m] forState:UIControlStateNormal];
-        mb.titleLabel.font = [UIFont boldSystemFontOfSize:10];
         mb.layer.cornerRadius = 5.0f;
+        [self applyButtonStyle:mb
+                         title:modes[m]
+                    background:[UIColor colorWithRed:0.14f green:0.16f blue:0.20f alpha:1.0f]
+                     textColor:[UIColor lightGrayColor]
+                       leftPad:0
+                          font:[UIFont boldSystemFontOfSize:10]
+                     alignment:UIControlContentHorizontalAlignmentCenter];
         [mb addTarget:self action:@selector(selectMode:) forControlEvents:UIControlEventTouchUpInside];
         [rightCard addSubview:mb];
         [g_ModeButtons addObject:mb];
@@ -631,15 +687,30 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
 }
 
 - (void)refreshStyles {
+    NSArray<NSString *> *tabs = @[ @"Scanner & Mod", @"Log Offset", @"Chức Năng Mod", @"Trạng Thái" ];
     for (UIButton *b in g_NavButtons) {
         BOOL active = (b.tag == g_CurrentTab);
-        b.backgroundColor = active ? [UIColor systemBlueColor] : [UIColor clearColor];
-        [b setTitleColor:(active ? [UIColor whiteColor] : [UIColor lightGrayColor]) forState:UIControlStateNormal];
+        NSString *t = (b.tag >= 0 && b.tag < (NSInteger)tabs.count) ? tabs[b.tag] : @"";
+        [self applyButtonStyle:b
+                         title:t
+                    background:(active ? [UIColor systemBlueColor] : [UIColor clearColor])
+                     textColor:(active ? [UIColor whiteColor] : [UIColor lightGrayColor])
+                       leftPad:10
+                          font:[UIFont systemFontOfSize:11.5f weight:UIFontWeightMedium]
+                     alignment:UIControlContentHorizontalAlignmentLeft];
     }
+
+    NSArray<NSString *> *modes = @[ @"Role/HP", @"Combat", @"All" ];
     for (UIButton *mb in g_ModeButtons) {
         BOOL active = (mb.tag == g_PriorityMode);
-        mb.backgroundColor = active ? [UIColor systemBlueColor] : [UIColor colorWithRed:0.14f green:0.16f blue:0.20f alpha:1.0f];
-        [mb setTitleColor:(active ? [UIColor whiteColor] : [UIColor lightGrayColor]) forState:UIControlStateNormal];
+        NSString *mTitle = (mb.tag >= 0 && mb.tag < (NSInteger)modes.count) ? modes[mb.tag] : @"";
+        [self applyButtonStyle:mb
+                         title:mTitle
+                    background:(active ? [UIColor systemBlueColor] : [UIColor colorWithRed:0.14f green:0.16f blue:0.20f alpha:1.0f])
+                     textColor:(active ? [UIColor whiteColor] : [UIColor lightGrayColor])
+                       leftPad:0
+                          font:[UIFont boldSystemFontOfSize:10]
+                     alignment:UIControlContentHorizontalAlignmentCenter];
     }
 }
 
