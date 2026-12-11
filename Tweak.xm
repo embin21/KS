@@ -249,51 +249,6 @@ static NSString *CurrentGameTitle(void) {
     return [title uppercaseString];
 }
 
-static UIImage *BuildDefaultMenuIconImage2(void) {
-    CGSize size = CGSizeMake(52, 52);
-    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-
-    CGRect rect = CGRectInset(CGRectMake(0, 0, size.width, size.height), 2.5, 2.5);
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.82 green:0.12 blue:0.14 alpha:0.96].CGColor);
-    CGContextFillEllipseInRect(ctx, rect);
-
-    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:0.99 green:0.78 blue:0.20 alpha:1.0].CGColor);
-    CGContextSetLineWidth(ctx, 2.5);
-    CGContextStrokeEllipseInRect(ctx, rect);
-
-    NSDictionary *attrs = @{
-        NSFontAttributeName: [UIFont boldSystemFontOfSize:22],
-        NSForegroundColorAttributeName: [UIColor whiteColor]
-    };
-    NSString *ch = @"M";
-    CGSize tSize = [ch sizeWithAttributes:attrs];
-    CGRect tRect = CGRectMake((size.width - tSize.width) / 2.0,
-                              (size.height - tSize.height) / 2.0 - 0.5,
-                              tSize.width,
-                              tSize.height);
-    [ch drawInRect:tRect withAttributes:attrs];
-
-    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return img;
-}
-
-static UIImage *MenuButtonIconImage(void) {
-    NSArray<NSString *> *candidates = @[
-        [[NSBundle mainBundle] pathForResource:@"menu_icon" ofType:@"png"],
-        [[NSBundle mainBundle] pathForResource:@"menu_icon_2" ofType:@"png"],
-        @"/Library/Application Support/EmptyMod/menu_icon.png"
-    ];
-    for (NSString *path in candidates) {
-        if (path && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
-            UIImage *img = [UIImage imageWithContentsOfFile:path];
-            if (img) return img;
-        }
-    }
-    return BuildDefaultMenuIconImage2();
-}
-
 static UIImage *HomeTabPngIcon(void) {
     NSString *path = [[NSBundle mainBundle] pathForResource:@"home_icon" ofType:@"png"];
     if (path && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
@@ -326,7 +281,7 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 // ============================================================================
-// 3. GIAO DIỆN EMPTY MOD (TÊN GAME GIỮA, ICON ẢNH 2, MENU DI CHUYỂN THEO ICON)
+// 3. GIAO DIỆN EMPTY MOD (KHÔNG DÙNG ẢNH CHO NÚT MENU, MENU ĐI THEO ICON)
 // ============================================================================
 @interface EmptyModRootVC : UIViewController @end
 @implementation EmptyModRootVC
@@ -426,14 +381,17 @@ static UIImage *HomeTabPngIcon(void) {
     rootVC.view.backgroundColor = [UIColor clearColor];
     self.win.rootViewController = rootVC;
 
+    // Nút mở menu dạng tròn không dùng ảnh
     self.menuBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     self.menuBtn.frame = CGRectMake(24, 68, 52, 52);
-    self.menuBtn.backgroundColor = [UIColor clearColor];
+    self.menuBtn.backgroundColor = [UIColor colorWithRed:0.82 green:0.12 blue:0.14 alpha:0.95];
     self.menuBtn.layer.cornerRadius = 26.0;
-    self.menuBtn.clipsToBounds = YES;
-    [self.menuBtn setImage:MenuButtonIconImage() forState:UIControlStateNormal];
-    [self.menuBtn setImage:MenuButtonIconImage() forState:UIControlStateHighlighted];
-    self.menuBtn.imageView.contentMode = UIViewContentModeScaleAspectFill;
+    self.menuBtn.layer.borderWidth = 2.0;
+    self.menuBtn.layer.borderColor = [UIColor colorWithRed:0.99 green:0.78 blue:0.20 alpha:1.0].CGColor;
+    self.menuBtn.clipsToBounds = NO;
+    [self.menuBtn setTitle:@"M" forState:UIControlStateNormal];
+    [self.menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.menuBtn.titleLabel.font = [UIFont boldSystemFontOfSize:22];
     [self.menuBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanMenu:)];
