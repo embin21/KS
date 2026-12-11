@@ -9,6 +9,8 @@
 #import <stdbool.h>
 #import <sys/utsname.h>
 
+#define UNUSED_OFF __attribute__((unused))
+
 // ============================================================================
 // 1. CẤU HÌNH VÙNG MÃ & AUTO-UPDATE RVA / FIELD OFFSET
 // ============================================================================
@@ -51,34 +53,34 @@
 #define DEF_RVA_SKILL_SET_ATTACK      0x169B96CULL
 
 // Field Offset mặc định (có thể tự cập nhật động khi runtime đọc instance)
-static uintptr_t g_offCharDame       = 0x70;
-static uintptr_t g_offCharDameDown   = 0x74;
-static uintptr_t g_offCharHpNew      = 0x84;
-static uintptr_t g_offCharMaxHp      = 0x88;
-static uintptr_t g_offCharHpShow     = 0x8C;
-static uintptr_t g_offCharHpPriv     = 0xA0;
-static uintptr_t g_offCharMp         = 0x7C;
-static uintptr_t g_offCharMaxMp      = 0x80;
+static uintptr_t g_offCharDame       UNUSED_OFF = 0x70;
+static uintptr_t g_offCharDameDown   UNUSED_OFF = 0x74;
+static uintptr_t g_offCharHpNew      UNUSED_OFF = 0x84;
+static uintptr_t g_offCharMaxHp      UNUSED_OFF = 0x88;
+static uintptr_t g_offCharHpShow     UNUSED_OFF = 0x8C;
+static uintptr_t g_offCharHpPriv     UNUSED_OFF = 0xA0;
+static uintptr_t g_offCharMp         UNUSED_OFF = 0x7C;
+static uintptr_t g_offCharMaxMp      UNUSED_OFF = 0x80;
 
-static uintptr_t g_offMobHp          = 0x2C;
-static uintptr_t g_offMobMaxHp       = 0x30;
-static uintptr_t g_offMobDame        = 0x88;
-static uintptr_t g_offMobDameMp      = 0x8C;
-static uintptr_t g_offMobCFocus      = 0x78;
-static uintptr_t g_offMobDamageBy    = 0x170;
-static uintptr_t g_offMobDamageThenDie = 0x178;
-static uintptr_t g_offMobIdSkillAtk  = 0x188;
+static uintptr_t g_offMobHp          UNUSED_OFF = 0x2C;
+static uintptr_t g_offMobMaxHp       UNUSED_OFF = 0x30;
+static uintptr_t g_offMobDame        UNUSED_OFF = 0x88;
+static uintptr_t g_offMobDameMp      UNUSED_OFF = 0x8C;
+static uintptr_t g_offMobCFocus      UNUSED_OFF = 0x78;
+static uintptr_t g_offMobDamageBy    UNUSED_OFF = 0x170;
+static uintptr_t g_offMobDamageThenDie UNUSED_OFF = 0x178;
+static uintptr_t g_offMobIdSkillAtk  UNUSED_OFF = 0x188;
 
-static uintptr_t g_offDartDame       = 0x34;
-static uintptr_t g_offDartDameMp     = 0x38;
-static uintptr_t g_offDartMobTpl     = 0x58;
+static uintptr_t g_offDartDame       UNUSED_OFF = 0x34;
+static uintptr_t g_offDartDameMp     UNUSED_OFF = 0x38;
+static uintptr_t g_offDartMobTpl     UNUSED_OFF = 0x58;
 
-static uintptr_t g_offSkillId        = 0x18;
-static uintptr_t g_offSkillLevel     = 0x20;
-static uintptr_t g_offSkillCooldown  = 0x24;
-static uintptr_t g_offSkillLastUse   = 0x28;
-static uintptr_t g_offSkillTimeTemp  = 0x30;
-static uintptr_t g_offSkillManaUse   = 0x40;
+static uintptr_t g_offSkillId        UNUSED_OFF = 0x18;
+static uintptr_t g_offSkillLevel     UNUSED_OFF = 0x20;
+static uintptr_t g_offSkillCooldown  UNUSED_OFF = 0x24;
+static uintptr_t g_offSkillLastUse   UNUSED_OFF = 0x28;
+static uintptr_t g_offSkillTimeTemp  UNUSED_OFF = 0x30;
+static uintptr_t g_offSkillManaUse   UNUSED_OFF = 0x40;
 
 // ============================================================================
 // 2. TRẠNG THÁI MOD & AUTO-SCAN SIGNATURE / OFFSET
@@ -109,7 +111,7 @@ typedef struct {
     uint64_t resolvedRva;
     BOOL foundBySig;
     const uint8_t *sig;
-    const uint8_t *mask; // 0xFF = bắt buộc khớp, 0x00 = wildcard
+    const uint8_t *mask;
     size_t sigLen;
     void *hookFn;
     void **origFn;
@@ -166,7 +168,6 @@ static bool QueryRegionProt(uintptr_t addr, vm_prot_t *outProt) {
     return true;
 }
 
-// Tự động dò lại field offset của Char/MonsterGame nếu offset hiện tại không còn chứa giá trị HP/MaxHP hợp lệ
 static void AutoCalibrateHpOffsets(void *obj, uintptr_t *hpOff, uintptr_t *maxHpOff, int32_t knownHp) {
     if (!IsLikelyPtr(obj) || !hpOff || !maxHpOff) return;
 
@@ -175,7 +176,6 @@ static void AutoCalibrateHpOffsets(void *obj, uintptr_t *hpOff, uintptr_t *maxHp
     bool curMaxValid = SafeReadI32(obj, *maxHpOff, &curMax) && curMax > 0 && curMax <= 20000000 && curHp <= curMax;
     if (curHpValid && curMaxValid) return;
 
-    // Quét các offset int32 phổ biến trong khoảng 0x18 .. 0x160 (bước 4 byte)
     for (uintptr_t offA = 0x18; offA <= 0x160; offA += 4) {
         int32_t vA = 0;
         if (!SafeReadI32(obj, offA, &vA)) continue;
@@ -187,7 +187,6 @@ static void AutoCalibrateHpOffsets(void *obj, uintptr_t *hpOff, uintptr_t *maxHp
             if (!SafeReadI32(obj, offB, &vB)) continue;
             if (vB <= 0 || vB > 20000000) continue;
 
-            // Trường hợp vA là MaxHP và vB là HP hiện tại (hoặc khớp knownHp)
             if (vA >= vB && (knownHp <= 0 || vB == knownHp)) {
                 if (*maxHpOff != offA || *hpOff != offB) {
                     *maxHpOff = offA;
@@ -200,7 +199,6 @@ static void AutoCalibrateHpOffsets(void *obj, uintptr_t *hpOff, uintptr_t *maxHp
     }
 }
 
-// Quét signature trong vùng il2cpp để tự cập nhật RVA khi binary đổi địa chỉ
 static uint64_t ScanSignatureInIl2Cpp(uintptr_t base, uint64_t textSize, const uint8_t *sig, const uint8_t *mask, size_t sigLen, uint64_t hintRva) {
     if (base == 0 || !sig || !mask || sigLen == 0) return 0;
 
@@ -208,7 +206,6 @@ static uint64_t ScanSignatureInIl2Cpp(uintptr_t base, uint64_t textSize, const u
     uint64_t endRva = MIN(IL2CPP_SEC_START + IL2CPP_SEC_SIZE, textSize);
     if (endRva <= startRva + sigLen) return 0;
 
-    // Ưu tiên kiểm tra quanh hintRva trước (±0x40000) để nhanh và giảm trùng lặp
     if (hintRva >= startRva && hintRva + sigLen < endRva) {
         uint64_t winStart = (hintRva > 0x40000ULL + startRva) ? (hintRva - 0x40000ULL) : startRva;
         uint64_t winEnd = MIN(hintRva + 0x40000ULL, endRva - sigLen);
@@ -227,7 +224,6 @@ static uint64_t ScanSignatureInIl2Cpp(uintptr_t base, uint64_t textSize, const u
         }
     }
 
-    // Quét toàn bộ vùng il2cpp theo bước 4 byte (căn chỉnh lệnh ARM64)
     for (uint64_t rva = startRva; rva <= endRva - sigLen; rva += 4) {
         if ((rva & 0xFFFULL) == 0) {
             vm_prot_t prot = 0;
@@ -278,7 +274,6 @@ static fn_bool_p_t         orig_skill_isCooldownTemp = NULL;
 static fn_void_p_t         orig_skill_updateAutoSkill = NULL;
 static fn_void_p_t         orig_skill_fixUpdateCharSkill = NULL;
 
-// Signature mẫu ARM64 (có wildcard mask 0x00 cho offset biến đổi theo build)
 static const uint8_t kSigCharSetHp[]   = { 0xFF, 0x0F, 0x1F, 0xF8, 0xF4, 0x4F, 0x01, 0xA9 };
 static const uint8_t kMaskCharSetHp[]  = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
