@@ -5,306 +5,252 @@
 #import <string.h>
 #import <stdint.h>
 #import <stdbool.h>
+#import <sys/utsname.h>
 
-// ==========================================
-// 1. CẤU HÌNH RVA & FIELD OFFSET
-// ==========================================
+// ============================================================================
+// 1. CẤU HÌNH RVA & FIELD OFFSET ĐÃ GHI NHẬN (KẾT HỢP AUTO-FIND RUNTIME)
+// ============================================================================
 static uintptr_t g_base = 0;
+static char g_baseName[128] = "Detecting...";
 
-// --- Cụm 1: Sát thương, mục tiêu & tấn công quái ---
-#define FIELD_C1_DAME            0x88       // Giá trị sát thương
-#define FIELD_C1_DAME_MP         0x8C       // Giá trị sát thương MP
-#define FIELD_C1_DAMAGE_BY       0x170      // Nhân vật gây sát thương
-#define FIELD_C1_DAMAGE_THEN_DIE 0x178      // Cờ liên quan sát thương & trạng thái chết
+// Các RVA đã ghi nhận từ các cụm xử lý chiến đấu / chỉ số
+#define RVA_C1_UPDATE_MON_ATK    0x173CC14
+#define RVA_C1_UPDATE_DAMAGE     0x173F3B4
+#define RVA_C1_ATK_OTHER_MON     0x1741D50
+#define RVA_C1_ATK_IN_RANGE      0x1741D68
 
-#define RVA_C1_UPDATE_MON_ATK    0x173CC14  // updateMonsterAttack()
-#define RVA_C1_UPDATE_DAMAGE     0x173F3B4  // updateDamage()
-#define RVA_C1_SET_ATK_CHAR      0x173F87C  // setAttack(Char)
-#define RVA_C1_SET_ATK_BUNHIN    0x173F8A4  // setAttack(BuNhin)
-#define RVA_C1_ATK_OTHER_MON     0x1741D50  // attackOtherMonster(MonsterGame)
-#define RVA_C1_SET_TYPE_ATK      0x1741D58  // setTypeAtk(...)
-#define RVA_C1_ATK_IN_RANGE      0x1741D68  // attackOtherInRange()
+#define RVA_C2_DO_INJURE_0       0x16AB540
+#define RVA_C2_DO_INJURE_ARGS    0x16AF6B4
+#define RVA_C2_SET_INJURE        0x16AF9E8
 
-// --- Cụm 2: Danh sách mục tiêu, animation & nhận sát thương ---
-#define FIELD_C2_CURRENT_ATK     0x6C       // currentAttack
-#define FIELD_C2_DAME            0x70       // dame
-#define FIELD_C2_MON_FOCUS       0x1F8      // monsterFocus
-#define FIELD_C2_LIST_ATK_MON    0x228      // listAttactMonster
-#define FIELD_C2_LIST_MON_FOCUS  0x3F8      // listMonsterFocus
+#define RVA_C3_UPDATE            0x160BAA4
+#define RVA_C3_TICK              0x160C610
 
-#define RVA_C2_SET_ATK           0x169B96C  // setAttack()
-#define RVA_C2_PLAY_ANIM_ATK     0x169F8D0  // playAnimAttack()
-#define RVA_C2_SET_LIST_FOCUS    0x169F994  // setListFocusAttack()
-#define RVA_C2_DO_INJURE_0       0x16AB540  // doInjure()
-#define RVA_C2_DO_INJURE_ARGS    0x16AF6B4  // doInjure(...)
-#define RVA_C2_SET_INJURE        0x16AF9E8  // setInjure()
+#define RVA_C4_GET_HP            0x16C60E8
+#define RVA_C4_GET_MAX_HP        0x16C60F0
+#define RVA_C4_SET_INJURE        0x16C6104
+#define RVA_C4_DO_INJURE         0x16C6124
 
-// --- Cụm 3: Thông tin đòn đánh / Dart / Mob ---
-#define FIELD_C3_DAME            0x34       // dame
-#define FIELD_C3_DAME_MP         0x38       // dameMp
-#define FIELD_C3_TYPE_ATT        0x3C       // typeAtt
-#define FIELD_C3_OBJ_C           0x40       // c (mObj)
-#define FIELD_C3_IS_BOSS         0x50       // isBoss
-#define FIELD_C3_MOB_TEMPLATE    0x58       // mobTemplate
+// Offset field phổ biến cho sát thương / chỉ số
+#define FIELD_DAME_88            0x88
+#define FIELD_DAME_MP_8C         0x8C
+#define FIELD_DAME_70            0x70
+#define FIELD_DAME_34            0x34
+#define FIELD_DAME_MP_38         0x38
 
-#define RVA_C3_ADD_DART          0x160B104  // addMonsterDart(...)
-#define RVA_C3_CTOR_DAME         0x160B2DC  // Constructor nhận dame, dameMp
-#define RVA_C3_ADD_DART_OVL      0x160B5E8  // addMonsterDart(...) overload
-#define RVA_C3_UPDATE            0x160BAA4  // update()
-#define RVA_C3_TICK              0x160C610  // tick(int)
+// ============================================================================
+// 2. TRẠNG THÁI CHỨC NĂNG MOD & BỘ ĐẾM RUNTIME
+// ============================================================================
+static BOOL g_modSpeed     = NO;
+static BOOL g_modBuffDame  = NO;
+static BOOL g_modGodMod    = NO;
+static BOOL g_modMana      = NO;
+static BOOL g_modNoSkillCD = NO;
 
-// --- Cụm 4: HP, trạng thái bị thương & hiệu ứng trúng đòn ---
-#define RVA_C4_GET_HP            0x16C60E8  // getHP()
-#define RVA_C4_GET_MAX_HP        0x16C60F0  // getMaxHP()
-#define RVA_C4_ADD_EFF_HIT       0x16C6100  // addEffHit()
-#define RVA_C4_SET_INJURE        0x16C6104  // setInjure()
-#define RVA_C4_DO_INJURE         0x16C6124  // doInjure(...)
+static volatile int32_t g_hitCount = 0;
+static char g_runtimeReport[256] = "Auto-Find: Chờ quét runtime...";
 
-// ==========================================
-// 2. TRẠNG THÁI MOD TRÊN MAINPAGE
-// ==========================================
-static BOOL g_modDamageBoost = NO;   // Buff dame / dameMp / updateDamage
-static BOOL g_modAutoAttack    = NO;   // Hỗ trợ tấn công quái & phạm vi
-static BOOL g_modGodInjure     = NO;   // Chặn nhận sát thương / giữ HP
-static BOOL g_modDartTick      = NO;   // Xử lý dart / update / tick
+// Con trỏ hàm động / tự tìm lúc chạy (nếu mở rộng IL2CPP dlsym có thể gán thêm)
+typedef void (*fn_void_self_t)(void *);
+typedef void (*fn_void_self_i32_t)(void *, int32_t);
+typedef int32_t (*fn_i32_self_t)(void *);
 
-static volatile int32_t g_cntC1 = 0;
-static volatile int32_t g_cntC2 = 0;
-static volatile int32_t g_cntC3 = 0;
-static volatile int32_t g_cntC4 = 0;
+static fn_void_self_t orig_updateDamage = NULL;
+static fn_void_self_t orig_attackOtherInRange = NULL;
+static fn_void_self_t orig_doInjure0 = NULL;
+static fn_void_self_t orig_setInjureC4 = NULL;
+static fn_i32_self_t  orig_getHP = NULL;
+static fn_i32_self_t  orig_getMaxHP = NULL;
+static fn_void_self_t orig_tickUpdate = NULL;
+static fn_void_self_i32_t orig_tickInt = NULL;
 
-static inline bool IsValidPtr(void *p) {
-    uintptr_t addr = (uintptr_t)p;
-    return (addr >= 0x100000000ULL && addr < 0x2000000000ULL);
+static inline bool IsValidHeapPtr(void *ptr) {
+    uintptr_t v = (uintptr_t)ptr;
+    return (v >= 0x100000000ULL && v < 0x2000000000ULL);
 }
 
-static void ApplyDamageBoostFields(void *inst) {
-    if (!g_modDamageBoost || !IsValidPtr(inst)) return;
-    // Ghi tăng giá trị sát thương tại các offset field đã khai báo (dùng an toàn khi kiểm tra con trỏ)
-    int32_t *dame88 = (int32_t *)((uintptr_t)inst + FIELD_C1_DAME);
-    int32_t *dameMp8C = (int32_t *)((uintptr_t)inst + FIELD_C1_DAME_MP);
-    if (*dame88 > 0 && *dame88 < 10000000) *dame88 = (*dame88) * 5;
-    if (*dameMp8C > 0 && *dameMp8C < 10000000) *dameMp8C = (*dameMp8C) * 5;
+static void ApplyBuffDameToInstance(void *self) {
+    if (!g_modBuffDame || !IsValidHeapPtr(self)) return;
+    // Thử cập nhật an toàn các offset dame đã ghi nhận nếu giá trị nằm trong vùng hợp lý
+    int32_t *d88 = (int32_t *)((uintptr_t)self + FIELD_DAME_88);
+    if (*d88 > 0 && *d88 < 5000000) {
+        *d88 = (*d88) * 3;
+    }
+    int32_t *d70 = (int32_t *)((uintptr_t)self + FIELD_DAME_70);
+    if (*d70 > 0 && *d70 < 5000000) {
+        *d70 = (*d70) * 3;
+    }
+    int32_t *d34 = (int32_t *)((uintptr_t)self + FIELD_DAME_34);
+    if (*d34 > 0 && *d34 < 5000000) {
+        *d34 = (*d34) * 3;
+    }
 }
 
-// ==========================================
-// 3. ĐỊNH NGHĨA HOOK CHO CÁC CỤM HÀM
-// ==========================================
-// --- Cụm 1 ---
-static void (*orig_c1_updateMonsterAttack)(void *self);
-static void hook_c1_updateMonsterAttack(void *self) {
-    __sync_fetch_and_add(&g_cntC1, 1);
-    if (g_modDamageBoost) ApplyDamageBoostFields(self);
-    orig_c1_updateMonsterAttack(self);
+static void ApplyManaAndCooldownBoost(void *self) {
+    if (!IsValidHeapPtr(self)) return;
+    if (g_modMana) {
+        int32_t *mp8C = (int32_t *)((uintptr_t)self + FIELD_DAME_MP_8C);
+        if (*mp8C >= 0 && *mp8C < 5000000) {
+            *mp8C = 999999;
+        }
+        int32_t *mp38 = (int32_t *)((uintptr_t)self + FIELD_DAME_MP_38);
+        if (*mp38 >= 0 && *mp38 < 5000000) {
+            *mp38 = 999999;
+        }
+    }
 }
 
-static void (*orig_c1_updateDamage)(void *self);
-static void hook_c1_updateDamage(void *self) {
-    __sync_fetch_and_add(&g_cntC1, 1);
-    if (g_modDamageBoost) ApplyDamageBoostFields(self);
-    orig_c1_updateDamage(self);
+// --- Các hàm hook chính ---
+static void hook_updateDamage(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    ApplyBuffDameToInstance(self);
+    ApplyManaAndCooldownBoost(self);
+    if (orig_updateDamage) orig_updateDamage(self);
 }
 
-static void (*orig_c1_setAttackChar)(void *self, void *target);
-static void hook_c1_setAttackChar(void *self, void *target) {
-    __sync_fetch_and_add(&g_cntC1, 1);
-    orig_c1_setAttackChar(self, target);
+static void hook_attackOtherInRange(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    ApplyBuffDameToInstance(self);
+    if (orig_attackOtherInRange) orig_attackOtherInRange(self);
 }
 
-static void (*orig_c1_setAttackBuNhin)(void *self, void *target);
-static void hook_c1_setAttackBuNhin(void *self, void *target) {
-    __sync_fetch_and_add(&g_cntC1, 1);
-    orig_c1_setAttackBuNhin(self, target);
+static void hook_doInjure0(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    if (g_modGodMod) return;
+    if (orig_doInjure0) orig_doInjure0(self);
 }
 
-static void (*orig_c1_attackOtherMonster)(void *self, void *mob);
-static void hook_c1_attackOtherMonster(void *self, void *mob) {
-    __sync_fetch_and_add(&g_cntC1, 1);
-    if (g_modDamageBoost) ApplyDamageBoostFields(self);
-    orig_c1_attackOtherMonster(self, mob);
+static void hook_setInjureC4(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    if (g_modGodMod) return;
+    if (orig_setInjureC4) orig_setInjureC4(self);
 }
 
-static void (*orig_c1_setTypeAtk)(void *self, void *a1, void *a2);
-static void hook_c1_setTypeAtk(void *self, void *a1, void *a2) {
-    __sync_fetch_and_add(&g_cntC1, 1);
-    orig_c1_setTypeAtk(self, a1, a2);
-}
-
-static void (*orig_c1_attackOtherInRange)(void *self);
-static void hook_c1_attackOtherInRange(void *self) {
-    __sync_fetch_and_add(&g_cntC1, 1);
-    if (g_modDamageBoost) ApplyDamageBoostFields(self);
-    orig_c1_attackOtherInRange(self);
-}
-
-// --- Cụm 2 ---
-static void (*orig_c2_setAttack)(void *self);
-static void hook_c2_setAttack(void *self) {
-    __sync_fetch_and_add(&g_cntC2, 1);
-    orig_c2_setAttack(self);
-}
-
-static void (*orig_c2_playAnimAttack)(void *self);
-static void hook_c2_playAnimAttack(void *self) {
-    __sync_fetch_and_add(&g_cntC2, 1);
-    orig_c2_playAnimAttack(self);
-}
-
-static void (*orig_c2_setListFocusAttack)(void *self);
-static void hook_c2_setListFocusAttack(void *self) {
-    __sync_fetch_and_add(&g_cntC2, 1);
-    orig_c2_setListFocusAttack(self);
-}
-
-static void (*orig_c2_doInjure0)(void *self);
-static void hook_c2_doInjure0(void *self) {
-    __sync_fetch_and_add(&g_cntC2, 1);
-    if (g_modGodInjure) return;
-    orig_c2_doInjure0(self);
-}
-
-static void (*orig_c2_doInjureArgs)(void *self, void *a1, void *a2, void *a3);
-static void hook_c2_doInjureArgs(void *self, void *a1, void *a2, void *a3) {
-    __sync_fetch_and_add(&g_cntC2, 1);
-    if (g_modGodInjure) return;
-    orig_c2_doInjureArgs(self, a1, a2, a3);
-}
-
-static void (*orig_c2_setInjure)(void *self);
-static void hook_c2_setInjure(void *self) {
-    __sync_fetch_and_add(&g_cntC2, 1);
-    if (g_modGodInjure) return;
-    orig_c2_setInjure(self);
-}
-
-// --- Cụm 3 ---
-static void (*orig_c3_addMonsterDart)(void *self, void *a1, void *a2, void *a3);
-static void hook_c3_addMonsterDart(void *self, void *a1, void *a2, void *a3) {
-    __sync_fetch_and_add(&g_cntC3, 1);
-    orig_c3_addMonsterDart(self, a1, a2, a3);
-}
-
-static void (*orig_c3_ctorDame)(void *self, void *a1, void *a2, void *a3);
-static void hook_c3_ctorDame(void *self, void *a1, void *a2, void *a3) {
-    __sync_fetch_and_add(&g_cntC3, 1);
-    orig_c3_ctorDame(self, a1, a2, a3);
-}
-
-static void (*orig_c3_addMonsterDartOvl)(void *self, void *a1, void *a2, void *a3, void *a4);
-static void hook_c3_addMonsterDartOvl(void *self, void *a1, void *a2, void *a3, void *a4) {
-    __sync_fetch_and_add(&g_cntC3, 1);
-    orig_c3_addMonsterDartOvl(self, a1, a2, a3, a4);
-}
-
-static void (*orig_c3_update)(void *self);
-static void hook_c3_update(void *self) {
-    __sync_fetch_and_add(&g_cntC3, 1);
-    orig_c3_update(self);
-}
-
-static void (*orig_c3_tick)(void *self, int32_t v);
-static void hook_c3_tick(void *self, int32_t v) {
-    __sync_fetch_and_add(&g_cntC3, 1);
-    orig_c3_tick(self, v);
-}
-
-// --- Cụm 4 ---
-static int32_t (*orig_c4_getHP)(void *self);
-static int32_t hook_c4_getHP(void *self) {
-    __sync_fetch_and_add(&g_cntC4, 1);
-    int32_t hp = orig_c4_getHP(self);
-    if (g_modGodInjure && hp <= 0) return 1;
+static int32_t hook_getHP(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    int32_t hp = orig_getHP ? orig_getHP(self) : 100;
+    if (g_modGodMod && hp <= 0) return 100;
     return hp;
 }
 
-static int32_t (*orig_c4_getMaxHP)(void *self);
-static int32_t hook_c4_getMaxHP(void *self) {
-    __sync_fetch_and_add(&g_cntC4, 1);
-    return orig_c4_getMaxHP(self);
+static int32_t hook_getMaxHP(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    return orig_getMaxHP ? orig_getMaxHP(self) : 100;
 }
 
-static void (*orig_c4_addEffHit)(void *self);
-static void hook_c4_addEffHit(void *self) {
-    __sync_fetch_and_add(&g_cntC4, 1);
-    if (g_modGodInjure) return;
-    orig_c4_addEffHit(self);
+static void hook_tickUpdate(void *self) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    ApplyManaAndCooldownBoost(self);
+    int loops = (g_modSpeed || g_modNoSkillCD) ? 2 : 1;
+    for (int i = 0; i < loops; i++) {
+        if (orig_tickUpdate) orig_tickUpdate(self);
+    }
 }
 
-static void (*orig_c4_setInjure)(void *self);
-static void hook_c4_setInjure(void *self) {
-    __sync_fetch_and_add(&g_cntC4, 1);
-    if (g_modGodInjure) return;
-    orig_c4_setInjure(self);
+static void hook_tickInt(void *self, int32_t dt) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    ApplyManaAndCooldownBoost(self);
+    int32_t step = g_modNoSkillCD ? (dt * 3) : (g_modSpeed ? (dt * 2) : dt);
+    if (orig_tickInt) orig_tickInt(self, step);
 }
 
-static void (*orig_c4_doInjure)(void *self, void *a1, void *a2, void *a3);
-static void hook_c4_doInjure(void *self, void *a1, void *a2, void *a3) {
-    __sync_fetch_and_add(&g_cntC4, 1);
-    if (g_modGodInjure) return;
-    orig_c4_doInjure(self, a1, a2, a3);
-}
-
-#define HOOK_RVA(rva, hookFn, origFn) do { \
-    if ((rva) != 0) { \
-        MSHookFunction((void *)(g_base + (rva)), (void *)(hookFn), (void **)&(origFn)); \
-    } \
-} while (0)
-
-static uintptr_t ResolveTargetBase(void) {
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+static uintptr_t DetectGameBase(void) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
         const char *name = _dyld_get_image_name(i);
         if (name && strstr(name, "UnityFramework")) {
+            const char *slash = strrchr(name, '/');
+            snprintf(g_baseName, sizeof(g_baseName), "%s", slash ? slash + 1 : name);
             return (uintptr_t)_dyld_get_image_header(i);
         }
     }
+    const char *mainName = _dyld_get_image_name(0);
+    const char *slash = mainName ? strrchr(mainName, '/') : NULL;
+    snprintf(g_baseName, sizeof(g_baseName), "%s", slash ? slash + 1 : "MainBinary");
     return (uintptr_t)_dyld_get_image_header(0);
 }
 
-static void InstallAllHooks(void) {
-    if (g_base != 0) return;
-    g_base = ResolveTargetBase();
+// Quét / kiểm tra offset runtime & gắn hook an toàn
+static void RunAutoFindAndHook(void) {
     if (g_base == 0) {
-        NSLog(@"[EMPTY MOD] Khong tim thay base image!");
+        g_base = DetectGameBase();
+    }
+    if (g_base == 0) {
+        snprintf(g_runtimeReport, sizeof(g_runtimeReport), "Auto-Find: Không tìm thấy base image.");
         return;
     }
 
-    // Cụm 1
-    HOOK_RVA(RVA_C1_UPDATE_MON_ATK, hook_c1_updateMonsterAttack, orig_c1_updateMonsterAttack);
-    HOOK_RVA(RVA_C1_UPDATE_DAMAGE,    hook_c1_updateDamage,        orig_c1_updateDamage);
-    HOOK_RVA(RVA_C1_SET_ATK_CHAR,    hook_c1_setAttackChar,       orig_c1_setAttackChar);
-    HOOK_RVA(RVA_C1_SET_ATK_BUNHIN,  hook_c1_setAttackBuNhin,     orig_c1_setAttackBuNhin);
-    HOOK_RVA(RVA_C1_ATK_OTHER_MON,   hook_c1_attackOtherMonster,  orig_c1_attackOtherMonster);
-    HOOK_RVA(RVA_C1_SET_TYPE_ATK,    hook_c1_setTypeAtk,          orig_c1_setTypeAtk);
-    HOOK_RVA(RVA_C1_ATK_IN_RANGE,    hook_c1_attackOtherInRange,  orig_c1_attackOtherInRange);
+    int hooked = 0;
+    struct {
+        uintptr_t rva;
+        void *hookFn;
+        void **origFn;
+    } targets[] = {
+        { RVA_C1_UPDATE_DAMAGE,    (void *)hook_updateDamage,       (void **)&orig_updateDamage },
+        { RVA_C1_ATK_IN_RANGE,     (void *)hook_attackOtherInRange, (void **)&orig_attackOtherInRange },
+        { RVA_C2_DO_INJURE_0,      (void *)hook_doInjure0,          (void **)&orig_doInjure0 },
+        { RVA_C4_SET_INJURE,       (void *)hook_setInjureC4,        (void **)&orig_setInjureC4 },
+        { RVA_C4_GET_HP,           (void *)hook_getHP,              (void **)&orig_getHP },
+        { RVA_C4_GET_MAX_HP,       (void *)hook_getMaxHP,           (void **)&orig_getMaxHP },
+        { RVA_C3_UPDATE,           (void *)hook_tickUpdate,         (void **)&orig_tickUpdate },
+        { RVA_C3_TICK,             (void *)hook_tickInt,            (void **)&orig_tickInt },
+    };
 
-    // Cụm 2
-    HOOK_RVA(RVA_C2_SET_ATK,         hook_c2_setAttack,           orig_c2_setAttack);
-    HOOK_RVA(RVA_C2_PLAY_ANIM_ATK,   hook_c2_playAnimAttack,      orig_c2_playAnimAttack);
-    HOOK_RVA(RVA_C2_SET_LIST_FOCUS,  hook_c2_setListFocusAttack,  orig_c2_setListFocusAttack);
-    HOOK_RVA(RVA_C2_DO_INJURE_0,     hook_c2_doInjure0,           orig_c2_doInjure0);
-    HOOK_RVA(RVA_C2_DO_INJURE_ARGS,  hook_c2_doInjureArgs,        orig_c2_doInjureArgs);
-    HOOK_RVA(RVA_C2_SET_INJURE,      hook_c2_setInjure,           orig_c2_setInjure);
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        if (*targets[i].origFn == NULL && targets[i].rva != 0) {
+            MSHookFunction((void *)(g_base + targets[i].rva), targets[i].hookFn, targets[i].origFn);
+            if (*targets[i].origFn != NULL) {
+                hooked++;
+            }
+        }
+    }
 
-    // Cụm 3
-    HOOK_RVA(RVA_C3_ADD_DART,        hook_c3_addMonsterDart,      orig_c3_addMonsterDart);
-    HOOK_RVA(RVA_C3_CTOR_DAME,       hook_c3_ctorDame,            orig_c3_ctorDame);
-    HOOK_RVA(RVA_C3_ADD_DART_OVL,    hook_c3_addMonsterDartOvl,   orig_c3_addMonsterDartOvl);
-    HOOK_RVA(RVA_C3_UPDATE,          hook_c3_update,              orig_c3_update);
-    HOOK_RVA(RVA_C3_TICK,            hook_c3_tick,                orig_c3_tick);
-
-    // Cụm 4
-    HOOK_RVA(RVA_C4_GET_HP,          hook_c4_getHP,               orig_c4_getHP);
-    HOOK_RVA(RVA_C4_GET_MAX_HP,      hook_c4_getMaxHP,            orig_c4_getMaxHP);
-    HOOK_RVA(RVA_C4_ADD_EFF_HIT,     hook_c4_addEffHit,           orig_c4_addEffHit);
-    HOOK_RVA(RVA_C4_SET_INJURE,      hook_c4_setInjure,           orig_c4_setInjure);
-    HOOK_RVA(RVA_C4_DO_INJURE,       hook_c4_doInjure,            orig_c4_doInjure);
-
-    NSLog(@"[EMPTY MOD] Da cai hook xong tai base: 0x%lx", (unsigned long)g_base);
+    snprintf(g_runtimeReport, sizeof(g_runtimeReport),
+             "Base: %s (0x%lx) | Hook OK: %d/%zu",
+             g_baseName, (unsigned long)g_base, hooked, sizeof(targets) / sizeof(targets[0]));
 }
 
-// ==========================================
-// 4. MENU XUYÊN CHẠM - CHỈ GIỮ MAINPAGE (EMPTY MOD)
-// ==========================================
+// ============================================================================
+// 3. THÔNG TIN THIẾT BỊ, BUNDLE & PHIÊN BẢN GAME
+// ============================================================================
+static NSString *CurrentDeviceModel(void) {
+    struct utsname systemInfo;
+    uname(&systemInfo);
+    return [NSString stringWithCString:systemInfo.machine encoding:NSUTF8StringEncoding] ?: @"Unknown iOS";
+}
+
+static NSString *CurrentBundleInfo(void) {
+    NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"unknown.bundle";
+    NSString *appName = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"Game");
+    return [NSString stringWithFormat:@"%@ (%@)", appName, bundleId];
+}
+
+static NSString *CurrentGameVersion(void) {
+    NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+    NSString *ver = info[@"CFBundleShortVersionString"] ?: @"1.0";
+    NSString *build = info[@"CFBundleVersion"] ?: @"1";
+    return [NSString stringWithFormat:@"v%@ (%@)", ver, build];
+}
+
+static NSString *CurrentGameTitle(void) {
+    NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+    return info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"GAME");
+}
+
+// Gắn ảnh nút menu (ảnh 2) vào đây khi đóng gói tweak (ví dụ: [[NSBundle mainBundle] pathForResource:@"menu_icon" ofType:@"png"] hoặc base64)
+static UIImage *MenuButtonIconImage(void) {
+    NSString *path = [[NSBundle mainBundle] pathForResource:@"menu_icon" ofType:@"png"];
+    if (path) {
+        UIImage *img = [UIImage imageWithContentsOfFile:path];
+        if (img) return img;
+    }
+    return nil;
+}
+
+// ============================================================================
+// 4. GIAO DIỆN EMPTY MOD (BỐ CỤC NHƯ ẢNH 1)
+// ============================================================================
 @interface EmptyModRootVC : UIViewController @end
 @implementation EmptyModRootVC
 - (BOOL)shouldAutorotate { return YES; }
@@ -312,8 +258,8 @@ static void InstallAllHooks(void) {
 - (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation { return UIInterfaceOrientationLandscapeRight; }
 @end
 
-@interface PassthroughWindow : UIWindow @end
-@implementation PassthroughWindow
+@interface EmptyModPassthroughWin : UIWindow @end
+@implementation EmptyModPassthroughWin
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit == self || hit == self.rootViewController.view) {
@@ -323,27 +269,31 @@ static void InstallAllHooks(void) {
 }
 @end
 
-@interface EmptyModMenu : NSObject
-@property (nonatomic, strong) PassthroughWindow *win;
-@property (nonatomic, strong) UIButton *fab;
-@property (nonatomic, strong) UIView *mainpage;
-@property (nonatomic, strong) UILabel *statusLabel;
+@interface EmptyModUI : NSObject
+@property (nonatomic, strong) EmptyModPassthroughWin *win;
+@property (nonatomic, strong) UIButton *menuBtn;
+@property (nonatomic, strong) UIView *panel;
+@property (nonatomic, strong) UIButton *homeTabBtn;
+@property (nonatomic, strong) UIButton *modTabBtn;
+@property (nonatomic, strong) UIView *homePageView;
+@property (nonatomic, strong) UIView *modPageView;
+@property (nonatomic, strong) UILabel *autoFindStatusLabel;
 + (instancetype)shared;
 - (void)setup;
 @end
 
-@implementation EmptyModMenu
+@implementation EmptyModUI
 
 + (instancetype)shared {
-    static EmptyModMenu *inst = nil;
+    static EmptyModUI *instance = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        inst = [[EmptyModMenu alloc] init];
+        instance = [[EmptyModUI alloc] init];
     });
-    return inst;
+    return instance;
 }
 
-- (UIWindowScene *)activeScene {
+- (UIWindowScene *)activeWindowScene {
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (scene.activationState == UISceneActivationStateForegroundActive &&
             [scene isKindOfClass:[UIWindowScene class]]) {
@@ -353,12 +303,12 @@ static void InstallAllHooks(void) {
     return nil;
 }
 
-- (CGRect)landscapeBounds {
+- (CGRect)landscapeScreenBounds {
     CGRect b = [UIScreen mainScreen].bounds;
     if (b.size.width < b.size.height) {
-        CGFloat t = b.size.width;
+        CGFloat tmp = b.size.width;
         b.size.width = b.size.height;
-        b.size.height = t;
+        b.size.height = tmp;
     }
     return b;
 }
@@ -366,14 +316,13 @@ static void InstallAllHooks(void) {
 - (void)setup {
     if (self.win) return;
 
-    CGRect bounds = [self landscapeBounds];
-    UIWindowScene *scene = [self activeScene];
+    CGRect bounds = [self landscapeScreenBounds];
+    UIWindowScene *scene = [self activeWindowScene];
     if (scene) {
-        self.win = [[PassthroughWindow alloc] initWithWindowScene:scene];
+        self.win = [[EmptyModPassthroughWin alloc] initWithWindowScene:scene];
     } else {
-        self.win = [[PassthroughWindow alloc] initWithFrame:bounds];
+        self.win = [[EmptyModPassthroughWin alloc] initWithFrame:bounds];
     }
-
     self.win.windowLevel = UIWindowLevelAlert + 100;
     self.win.backgroundColor = [UIColor clearColor];
 
@@ -382,107 +331,225 @@ static void InstallAllHooks(void) {
     rootVC.view.backgroundColor = [UIColor clearColor];
     self.win.rootViewController = rootVC;
 
-    // Nút nổi EMPTY MOD kéo thả được
-    self.fab = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.fab.frame = CGRectMake(20, 80, 74, 38);
-    self.fab.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.82];
-    self.fab.layer.cornerRadius = 19.0;
-    self.fab.layer.borderWidth = 1.2;
-    self.fab.layer.borderColor = [UIColor systemGreenColor].CGColor;
-    [self.fab setTitle:@"EMPTY MOD" forState:UIControlStateNormal];
-    [self.fab setTitleColor:[UIColor systemGreenColor] forState:UIControlStateNormal];
-    self.fab.titleLabel.font = [UIFont boldSystemFontOfSize:10];
-    [self.fab addTarget:self action:@selector(toggleMainpage) forControlEvents:UIControlEventTouchUpInside];
+    // Nút mở menu (thay icon bằng ảnh 2)
+    self.menuBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.menuBtn.frame = CGRectMake(24, 72, 46, 46);
+    self.menuBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.78];
+    self.menuBtn.layer.cornerRadius = 23.0;
+    self.menuBtn.layer.borderWidth = 1.5;
+    self.menuBtn.layer.borderColor = [UIColor systemCyanColor].CGColor;
+    self.menuBtn.clipsToBounds = YES;
 
-    UIPanGestureRecognizer *panFab = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanFab:)];
-    [self.fab addGestureRecognizer:panFab];
-    [rootVC.view addSubview:self.fab];
+    UIImage *customIcon = MenuButtonIconImage();
+    if (customIcon) {
+        [self.menuBtn setImage:customIcon forState:UIControlStateNormal];
+        self.menuBtn.imageView.contentMode = UIViewContentModeScaleAspectFill;
+    } else {
+        [self.menuBtn setTitle:@"MENU" forState:UIControlStateNormal];
+        [self.menuBtn setTitleColor:[UIColor systemCyanColor] forState:UIControlStateNormal];
+        self.menuBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10];
+    }
 
-    // Mainpage duy nhất chứa các nút chức năng mod
-    self.mainpage = [[UIView alloc] initWithFrame:CGRectMake(104, 60, 270, 225)];
-    self.mainpage.backgroundColor = [UIColor colorWithRed:0.08 green:0.09 blue:0.11 alpha:0.94];
-    self.mainpage.layer.cornerRadius = 12.0;
-    self.mainpage.layer.borderWidth = 1.0;
-    self.mainpage.layer.borderColor = [UIColor darkGrayColor].CGColor;
-    self.mainpage.hidden = YES;
-    [rootVC.view addSubview:self.mainpage];
+    [self.menuBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanMenu:)];
+    [self.menuBtn addGestureRecognizer:pan];
+    [rootVC.view addSubview:self.menuBtn];
 
-    UILabel *header = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, 246, 22)];
-    header.text = @"EMPTY MOD";
-    header.textColor = [UIColor systemGreenColor];
-    header.font = [UIFont boldSystemFontOfSize:14];
-    header.textAlignment = NSTextAlignmentCenter;
-    [self.mainpage addSubview:header];
+    // Khung menu chính (460 x 260) chia 3 cột giống ảnh 1:
+    // Cột trái: Tab icon ngôi nhà + Tab chức năng mod
+    // Cột giữa: Bundles, check máy đang sử dụng, phiên bản game
+    // Cột phải: Nội dung trang (Home / Mod) & auto-find runtime
+    self.panel = [[UIView alloc] initWithFrame:CGRectMake(82, 42, 470, 265)];
+    self.panel.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.11 alpha:0.95];
+    self.panel.layer.cornerRadius = 12.0;
+    self.panel.layer.borderWidth = 1.2;
+    self.panel.layer.borderColor = [UIColor colorWithWhite:0.25 alpha:1.0].CGColor;
+    self.panel.hidden = YES;
+    [rootVC.view addSubview:self.panel];
 
-    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(12, 30, 246, 18)];
-    self.statusLabel.text = @"C1:0 | C2:0 | C3:0 | C4:0";
-    self.statusLabel.textColor = [UIColor lightGrayColor];
-    self.statusLabel.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
-    self.statusLabel.textAlignment = NSTextAlignmentCenter;
-    [self.mainpage addSubview:self.statusLabel];
+    // Header: Empty Mod + Tên Game
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 8, 220, 22)];
+    titleLbl.text = @"Empty Mod";
+    titleLbl.textColor = [UIColor systemCyanColor];
+    titleLbl.font = [UIFont boldSystemFontOfSize:15];
+    [self.panel addSubview:titleLbl];
 
-    [self addModRow:@"Mod Dame / updateDamage" y:56 tag:1];
-    [self addModRow:@"Mod Attack / InRange"     y:94 tag:2];
-    [self addModRow:@"Mod God / doInjure / HP"  y:132 tag:3];
-    [self addModRow:@"Mod Dart / Update / Tick" y:170 tag:4];
+    UILabel *gameNameLbl = [[UILabel alloc] initWithFrame:CGRectMake(236, 8, 220, 22)];
+    gameNameLbl.text = [CurrentGameTitle() uppercaseString];
+    gameNameLbl.textColor = [UIColor whiteColor];
+    gameNameLbl.font = [UIFont boldSystemFontOfSize:13];
+    gameNameLbl.textAlignment = NSTextAlignmentRight;
+    [self.panel addSubview:gameNameLbl];
+
+    UIView *dividerTop = [[UIView alloc] initWithFrame:CGRectMake(10, 34, 450, 1)];
+    dividerTop.backgroundColor = [UIColor colorWithWhite:0.2 alpha:1.0];
+    [self.panel addSubview:dividerTop];
+
+    // Cột trái (x: 10..96) - Tab ngôi nhà & Tab chức năng mod (đã bỏ lọc tên class)
+    UIView *leftCol = [[UIView alloc] initWithFrame:CGRectMake(10, 42, 86, 212)];
+    leftCol.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.03];
+    leftCol.layer.cornerRadius = 8.0;
+    [self.panel addSubview:leftCol];
+
+    self.homeTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.homeTabBtn.frame = CGRectMake(8, 12, 70, 38);
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.35 blue:0.55 alpha:0.9];
+    self.homeTabBtn.layer.cornerRadius = 8.0;
+    [self.homeTabBtn setTitle:@"🏠" forState:UIControlStateNormal];
+    self.homeTabBtn.titleLabel.font = [UIFont systemFontOfSize:18];
+    [self.homeTabBtn addTarget:self action:@selector(showHomeTab) forControlEvents:UIControlEventTouchUpInside];
+    [leftCol addSubview:self.homeTabBtn];
+
+    self.modTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.modTabBtn.frame = CGRectMake(8, 60, 70, 44);
+    self.modTabBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    self.modTabBtn.layer.cornerRadius = 8.0;
+    [self.modTabBtn setTitle:@"MOD" forState:UIControlStateNormal];
+    [self.modTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.modTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    [self.modTabBtn addTarget:self action:@selector(showModTab) forControlEvents:UIControlEventTouchUpInside];
+    [leftCol addSubview:self.modTabBtn];
+
+    UIButton *scanBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    scanBtn.frame = CGRectMake(8, 158, 70, 40);
+    scanBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.45 blue:0.32 alpha:0.85];
+    scanBtn.layer.cornerRadius = 8.0;
+    [scanBtn setTitle:@"Auto Scan" forState:UIControlStateNormal];
+    [scanBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    scanBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10];
+    [scanBtn addTarget:self action:@selector(triggerAutoFind) forControlEvents:UIControlEventTouchUpInside];
+    [leftCol addSubview:scanBtn];
+
+    // Cột giữa (x: 104..248) - Bundles, check máy đang sử dụng, phiên bản game
+    UIView *midCol = [[UIView alloc] initWithFrame:CGRectMake(104, 42, 144, 212)];
+    midCol.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    midCol.layer.cornerRadius = 8.0;
+    [self.panel addSubview:midCol];
+
+    UILabel *midTitle = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 128, 18)];
+    midTitle.text = @"THÔNG TIN";
+    midTitle.textColor = [UIColor systemTealColor];
+    midTitle.font = [UIFont boldSystemFontOfSize:11];
+    [midCol addSubview:midTitle];
+
+    UILabel *infoBody = [[UILabel alloc] initWithFrame:CGRectMake(8, 30, 128, 174)];
+    infoBody.numberOfLines = 0;
+    infoBody.textColor = [UIColor colorWithWhite:0.88 alpha:1.0];
+    infoBody.font = [UIFont systemFontOfSize:10.5];
+    infoBody.text = [NSString stringWithFormat:@"• Bundles:\n%@\n\n• Máy:\n%@\n\n• Phiên bản:\n%@",
+                     CurrentBundleInfo(), CurrentDeviceModel(), CurrentGameVersion()];
+    [midCol addSubview:infoBody];
+
+    // Cột phải (x: 256..460) - Tab chức năng mod & trạng thái auto-find
+    UIView *rightContainer = [[UIView alloc] initWithFrame:CGRectMake(256, 42, 204, 212)];
+    rightContainer.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    rightContainer.layer.cornerRadius = 8.0;
+    [self.panel addSubview:rightContainer];
+
+    self.homePageView = [[UIView alloc] initWithFrame:rightContainer.bounds];
+    [rightContainer addSubview:self.homePageView];
+
+    UILabel *homeLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 10, 184, 20)];
+    homeLbl.text = @"TRANG CHỦ - RUNTIME";
+    homeLbl.textColor = [UIColor systemGreenColor];
+    homeLbl.font = [UIFont boldSystemFontOfSize:11];
+    [self.homePageView addSubview:homeLbl];
+
+    self.autoFindStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 34, 184, 120)];
+    self.autoFindStatusLabel.numberOfLines = 0;
+    self.autoFindStatusLabel.textColor = [UIColor lightGrayColor];
+    self.autoFindStatusLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    self.autoFindStatusLabel.text = [NSString stringWithUTF8String:g_runtimeReport];
+    [self.homePageView addSubview:self.autoFindStatusLabel];
+
+    self.modPageView = [[UIView alloc] initWithFrame:rightContainer.bounds];
+    self.modPageView.hidden = YES;
+    [rightContainer addSubview:self.modPageView];
+
+    [self addModSwitchRow:@"Speed"       y:8   tag:101];
+    [self addModSwitchRow:@"Buff Dame"   y:46  tag:102];
+    [self addModSwitchRow:@"GodMod"      y:84  tag:103];
+    [self addModSwitchRow:@"Mana"        y:122 tag:104];
+    [self addModSwitchRow:@"No Skill CD" y:160 tag:105];
 
     self.win.hidden = NO;
 
-    [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer * _Nonnull timer) {
-        if (!self.mainpage.hidden) {
-            self.statusLabel.text = [NSString stringWithFormat:@"C1:%d | C2:%d | C3:%d | C4:%d",
-                                     g_cntC1, g_cntC2, g_cntC3, g_cntC4];
+    [NSTimer scheduledTimerWithTimeInterval:0.6 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        if (!self.panel.hidden) {
+            self.autoFindStatusLabel.text = [NSString stringWithFormat:@"%s\nHits: %d",
+                                             g_runtimeReport, g_hitCount];
         }
     }];
 }
 
-- (void)addModRow:(NSString *)title y:(CGFloat)y tag:(NSInteger)tag {
-    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14, y, 190, 30)];
+- (void)addModSwitchRow:(NSString *)title y:(CGFloat)y tag:(NSInteger)tag {
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, y, 120, 28)];
     lbl.text = title;
     lbl.textColor = [UIColor whiteColor];
-    lbl.font = [UIFont systemFontOfSize:12];
-    [self.mainpage addSubview:lbl];
+    lbl.font = [UIFont boldSystemFontOfSize:11.5];
+    [self.modPageView addSubview:lbl];
 
     UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
-    sw.center = CGPointMake(234, y + 15);
+    sw.center = CGPointMake(166, y + 14);
     sw.tag = tag;
-    sw.transform = CGAffineTransformMakeScale(0.78, 0.78);
-    [sw addTarget:self action:@selector(onToggleMod:) forControlEvents:UIControlEventValueChanged];
-    [self.mainpage addSubview:sw];
+    sw.transform = CGAffineTransformMakeScale(0.72, 0.72);
+    [sw addTarget:self action:@selector(onSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.modPageView addSubview:sw];
 }
 
-- (void)toggleMainpage {
-    self.mainpage.hidden = !self.mainpage.hidden;
+- (void)togglePanel {
+    self.panel.hidden = !self.panel.hidden;
 }
 
-- (void)handlePanFab:(UIPanGestureRecognizer *)pan {
+- (void)handlePanMenu:(UIPanGestureRecognizer *)pan {
     CGPoint delta = [pan translationInView:self.win];
-    self.fab.center = CGPointMake(self.fab.center.x + delta.x, self.fab.center.y + delta.y);
+    self.menuBtn.center = CGPointMake(self.menuBtn.center.x + delta.x, self.menuBtn.center.y + delta.y);
     [pan setTranslation:CGPointZero inView:self.win];
 }
 
-- (void)onToggleMod:(UISwitch *)sender {
+- (void)showHomeTab {
+    self.homePageView.hidden = NO;
+    self.modPageView.hidden = YES;
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.35 blue:0.55 alpha:0.9];
+    self.modTabBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+}
+
+- (void)showModTab {
+    self.homePageView.hidden = YES;
+    self.modPageView.hidden = NO;
+    self.modTabBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.35 blue:0.55 alpha:0.9];
+    self.homeTabBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+}
+
+- (void)triggerAutoFind {
+    RunAutoFindAndHook();
+    self.autoFindStatusLabel.text = [NSString stringWithFormat:@"%s\nHits: %d",
+                                     g_runtimeReport, g_hitCount];
+}
+
+- (void)onSwitchChanged:(UISwitch *)sender {
     switch (sender.tag) {
-        case 1: g_modDamageBoost = sender.isOn; break;
-        case 2: g_modAutoAttack    = sender.isOn; break;
-        case 3: g_modGodInjure     = sender.isOn; break;
-        case 4: g_modDartTick      = sender.isOn; break;
+        case 101: g_modSpeed     = sender.isOn; break;
+        case 102: g_modBuffDame  = sender.isOn; break;
+        case 103: g_modGodMod    = sender.isOn; break;
+        case 104: g_modMana      = sender.isOn; break;
+        case 105: g_modNoSkillCD = sender.isOn; break;
         default: break;
     }
 }
 
 @end
 
-// ==========================================
+// ============================================================================
 // 5. KHỞI TẠO
-// ==========================================
+// ============================================================================
 %ctor {
     @autoreleasepool {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [[EmptyModMenu shared] setup];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [[EmptyModUI shared] setup];
         });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            InstallAllHooks();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            RunAutoFindAndHook();
         });
     }
 }
