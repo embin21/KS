@@ -13,7 +13,7 @@
 // ============================================================================
 static uintptr_t g_base = 0;
 static int32_t g_baseImageIndex = -1;
-static char g_baseName[128] = "Detecting...";
+static NSString *g_baseNameStr = @"Detecting...";
 
 // Các RVA đã ghi nhận từ các cụm xử lý chiến đấu / chỉ số
 #define RVA_C1_UPDATE_MON_ATK    0x173CC14
@@ -52,8 +52,8 @@ static BOOL g_modNoSkillCD = NO;
 static volatile int32_t g_hitCount = 0;
 static int g_hookedTotal = 0;
 static int g_hookAttemptCount = 8;
-static char g_runtimeReport[256] = "Auto-Find: Chờ quét runtime...";
-static char g_rvaLogBuffer[768] = "RVA Log: Chưa có dữ liệu hook.";
+static NSString *g_runtimeReportStr = @"Auto-Find: Chờ quét runtime...";
+static NSString *g_rvaLogStr = @"RVA Log: Chưa có dữ liệu hook.";
 
 typedef void (*fn_void_self_t)(void *);
 typedef void (*fn_void_self_i32_t)(void *, int32_t);
@@ -157,6 +157,14 @@ static void hook_tickInt(void *self, int32_t dt) {
     if (orig_tickInt) orig_tickInt(self, step);
 }
 
+static NSString *ShortModuleNameFromPath(const char *path, NSString *fallback) {
+    if (!path) return fallback;
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? (slash + 1) : path;
+    NSString *s = [NSString stringWithUTF8String:base];
+    return (s.length > 0) ? s : fallback;
+}
+
 // Tính __TEXT vmaddr thực tế của mach_header_64 (tránh lệch slide/vmaddr trên iOS/UnityFramework)
 static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
     const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(imageIndex);
@@ -196,55 +204,58 @@ static uintptr_t DetectGameBase(void) {
     }
 
     const char *chosenName = _dyld_get_image_name((uint32_t)chosenIdx);
-    const char *slash = chosenName ? strrchr(chosenName, '/') : NULL;
-    snprintf(g_baseName, sizeof(g_baseName), "%s", slash ? (slash + 1) : "MainBinary");
+    g_baseNameStr = ShortModuleNameFromPath(chosenName, @"MainBinary");
     g_baseImageIndex = chosenIdx;
 
     uintptr_t base = ComputeEffectiveBase((uint32_t)chosenIdx);
     if (base == 0 && chosenIdx != 0) {
         chosenIdx = 0;
         chosenName = _dyld_get_image_name(0);
-        slash = chosenName ? strrchr(chosenName, '/') : NULL;
-        snprintf(g_baseName, sizeof(g_baseName), "%s", slash ? (slash + 1) : "MainBinary");
+        g_baseNameStr = ShortModuleNameFromPath(chosenName, @"MainBinary");
         g_baseImageIndex = 0;
         base = ComputeEffectiveBase(0);
     }
     return base;
 }
 
+typedef struct {
+    NSString *label;
+    uintptr_t rva;
+    void *hookFn;
+    void **origFn;
+    BOOL ok;
+} EmptyModTargetHook;
+
 static void RunAutoFindAndHook(void) {
     if (g_base == 0) {
         g_base = DetectGameBase();
     }
     if (g_base == 0) {
-        snprintf(g_runtimeReport, sizeof(g_runtimeReport), "Auto-Find: Không tìm thấy base image.");
-        snprintf(g_rvaLogBuffer, sizeof(g_rvaLogBuffer), "RVA Log: Base = 0x0 (chưa sẵn sàng)");
+        g_runtimeReportStr = @"Auto-Find: Không tìm thấy base image.";
+        g_rvaLogStr = @"RVA Log: Base = 0x0 (chưa sẵn sàng)";
         return;
     }
 
-    struct TargetHook {
-        const char *label;
-        uintptr_t rva;
-        void *hookFn;
-        void **origFn;
-        BOOL ok;
-    } targets[] = {
-        { "updDmg",   RVA_C1_UPDATE_DAMAGE,    (void *)hook_updateDamage,       (void **)&orig_updateDamage,       NO },
-        { "atkRange", RVA_C1_ATK_IN_RANGE,     (void *)hook_attackOtherInRange, (void **)&orig_attackOtherInRange, NO },
-        { "inj0",     RVA_C2_DO_INJURE_0,      (void *)hook_doInjure0,          (void **)&orig_doInjure0,          NO },
-        { "setInj4",  RVA_C4_SET_INJURE,       (void *)hook_setInjureC4,        (void **)&orig_setInjureC4,        NO },
-        { "getHP",    RVA_C4_GET_HP,           (void *)hook_getHP,              (void **)&orig_getHP,              NO },
-        { "getMaxHP", RVA_C4_GET_MAX_HP,       (void *)hook_getMaxHP,           (void **)&orig_getMaxHP,           NO },
-        { "tickUpd",  RVA_C3_UPDATE,           (void *)hook_tickUpdate,         (void **)&orig_tickUpdate,         NO },
-        { "tickInt",  RVA_C3_TICK,             (void *)hook_tickInt,            (void **)&orig_tickInt,            NO },
+    EmptyModTargetHook targets[] = {
+        { @"updDmg",   RVA_C1_UPDATE_DAMAGE,    (void *)hook_updateDamage,       (void **)&orig_updateDamage,       NO },
+        { @"atkRange", RVA_C1_ATK_IN_RANGE,     (void *)hook_attackOtherInRange, (void **)&orig_attackOtherInRange, NO },
+        { @"inj0",     RVA_C2_DO_INJURE_0,      (void *)hook_doInjure0,          (void **)&orig_doInjure0,          NO },
+        { @"setInj4",  RVA_C4_SET_INJURE,       (void *)hook_setInjureC4,        (void **)&orig_setInjureC4,        NO },
+        { @"getHP",    RVA_C4_GET_HP,           (void *)hook_getHP,              (void **)&orig_getHP,              NO },
+        { @"getMaxHP", RVA_C4_GET_MAX_HP,       (void *)hook_getMaxHP,           (void **)&orig_getMaxHP,           NO },
+        { @"tickUpd",  RVA_C3_UPDATE,           (void *)hook_tickUpdate,         (void **)&orig_tickUpdate,         NO },
+        { @"tickInt",  RVA_C3_TICK,             (void *)hook_tickInt,            (void **)&orig_tickInt,            NO },
     };
 
-    g_hookAttemptCount = (int)(sizeof(targets) / sizeof(targets[0]));
+    size_t count = sizeof(targets) / sizeof(targets[0]);
+    g_hookAttemptCount = (int)count;
     int hookedNow = 0;
-    NSMutableString *logBuilder = [NSMutableString string];
-    [logBuilder appendFormat:@"Mod: %s (#%d) | Base: 0x%lx\n", g_baseName, g_baseImageIndex, (unsigned long)g_base];
 
-    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+    NSMutableString *logBuilder = [NSMutableString string];
+    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n",
+     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base];
+
+    for (size_t i = 0; i < count; i++) {
         uintptr_t targetAddr = g_base + targets[i].rva;
         if (*targets[i].origFn == NULL && targets[i].rva != 0) {
             MSHookFunction((void *)targetAddr, targets[i].hookFn, targets[i].origFn);
@@ -253,18 +264,16 @@ static void RunAutoFindAndHook(void) {
             targets[i].ok = YES;
             hookedNow++;
         }
-        [logBuilder appendFormat:@"• %s (0x%lx): %s\n",
+        [logBuilder appendFormat:@"• %@ (0x%lx): %@\n",
          targets[i].label,
          (unsigned long)targets[i].rva,
          targets[i].ok ? @"OK" : @"FAIL/0"];
     }
 
     g_hookedTotal = hookedNow;
-    const char *cLog = [logBuilder UTF8String];
-    strlcpy(g_rvaLogBuffer, cLog ? cLog : "", sizeof(g_rvaLogBuffer));
-    snprintf(g_runtimeReport, sizeof(g_runtimeReport),
-             "Base: %s (0x%lx) | Hook OK: %d/%d",
-             g_baseName, (unsigned long)g_base, g_hookedTotal, g_hookAttemptCount);
+    g_rvaLogStr = [logBuilder copy];
+    g_runtimeReportStr = [NSString stringWithFormat:@"Base: %@ (0x%lx) | Hook OK: %d/%d",
+                          g_baseNameStr, (unsigned long)g_base, g_hookedTotal, g_hookAttemptCount];
 }
 
 // ============================================================================
@@ -344,7 +353,7 @@ static UIImage *MenuButtonIconImage(void) {
     return BuildDefaultMenuIconImage2();
 }
 
-// Icon ngôi nhà dạng PNG vẽ sắc nét cho tab Home
+// Icon ngôi nhà dạng PNG cho tab Home
 static UIImage *HomeTabPngIcon(void) {
     NSString *path = [[NSBundle mainBundle] pathForResource:@"home_icon" ofType:@"png"];
     if (path && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
@@ -561,11 +570,11 @@ static UIImage *HomeTabPngIcon(void) {
     [self.modTabBtn addTarget:self action:@selector(showModTab) forControlEvents:UIControlEventTouchUpInside];
     [leftCol addSubview:self.modTabBtn];
 
-    // Khung nội dung bên phải cột trái (x: 96 .. panelW - 10)
+    // Khung nội dung bên phải cột trái
     CGFloat contentX = 10 + leftW + 8.0;
     CGFloat contentW = panelW - contentX - 10.0;
 
-    // --- TRANG NGÔI NHÀ (chỉ hiển thị thông tin Bundles, máy, phiên bản game & trạng thái base/hook) ---
+    // --- TRANG NGÔI NHÀ ---
     self.homeInfoColumn = [[UIView alloc] initWithFrame:CGRectMake(contentX, bodyY, contentW, bodyH)];
     self.homeInfoColumn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
     self.homeInfoColumn.layer.cornerRadius = 8.0;
@@ -582,11 +591,11 @@ static UIImage *HomeTabPngIcon(void) {
     self.homeStatusLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
     self.homeStatusLabel.font = [UIFont systemFontOfSize:11];
     self.homeStatusLabel.text = [NSString stringWithFormat:
-                                 @"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %s",
+                                 @"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %@",
                                  CurrentBundleInfo(),
                                  CurrentDeviceModel(),
                                  CurrentGameVersion(),
-                                 g_runtimeReport];
+                                 g_runtimeReportStr];
     [self.homeInfoColumn addSubview:self.homeStatusLabel];
 
     // --- TRANG CHỨC NĂNG MOD: Cột giữa chứa button mod, cột ngoài thể hiện trạng thái log của RVA ---
@@ -622,7 +631,7 @@ static UIImage *HomeTabPngIcon(void) {
     self.rvaLogLabel.numberOfLines = 0;
     self.rvaLogLabel.textColor = [UIColor colorWithRed:0.75 green:0.95 blue:0.82 alpha:1.0];
     self.rvaLogLabel.font = [UIFont monospacedSystemFontOfSize:9 weight:UIFontWeightRegular];
-    self.rvaLogLabel.text = [NSString stringWithUTF8String:g_rvaLogBuffer];
+    self.rvaLogLabel.text = g_rvaLogStr;
     [self.modRvaLogColumn addSubview:self.rvaLogLabel];
 
     self.win.hidden = NO;
@@ -630,13 +639,13 @@ static UIImage *HomeTabPngIcon(void) {
     [NSTimer scheduledTimerWithTimeInterval:0.6 repeats:YES block:^(NSTimer * _Nonnull timer) {
         if (!self.panel.hidden) {
             self.homeStatusLabel.text = [NSString stringWithFormat:
-                                         @"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %s | Hits: %d",
+                                         @"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %@ | Hits: %d",
                                          CurrentBundleInfo(),
                                          CurrentDeviceModel(),
                                          CurrentGameVersion(),
-                                         g_runtimeReport,
+                                         g_runtimeReportStr,
                                          g_hitCount];
-            self.rvaLogLabel.text = [NSString stringWithFormat:@"%s\nHits: %d", g_rvaLogBuffer, g_hitCount];
+            self.rvaLogLabel.text = [NSString stringWithFormat:@"%@\nHits: %d", g_rvaLogStr, g_hitCount];
         }
     }];
 }
@@ -662,7 +671,7 @@ static UIImage *HomeTabPngIcon(void) {
     if (!self.panel.hidden) {
         RunAutoFindAndHook();
         [self syncPanelPositionWithIcon];
-        self.rvaLogLabel.text = [NSString stringWithFormat:@"%s\nHits: %d", g_rvaLogBuffer, g_hitCount];
+        self.rvaLogLabel.text = [NSString stringWithFormat:@"%@\nHits: %d", g_rvaLogStr, g_hitCount];
     }
 }
 
@@ -688,12 +697,12 @@ static UIImage *HomeTabPngIcon(void) {
     self.modTabBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.35 blue:0.55 alpha:0.9];
     self.homeTabBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     RunAutoFindAndHook();
-    self.rvaLogLabel.text = [NSString stringWithFormat:@"%s\nHits: %d", g_rvaLogBuffer, g_hitCount];
+    self.rvaLogLabel.text = [NSString stringWithFormat:@"%@\nHits: %d", g_rvaLogStr, g_hitCount];
 }
 
 - (void)triggerAutoFind {
     RunAutoFindAndHook();
-    self.rvaLogLabel.text = [NSString stringWithFormat:@"%s\nHits: %d", g_rvaLogBuffer, g_hitCount];
+    self.rvaLogLabel.text = [NSString stringWithFormat:@"%@\nHits: %d", g_rvaLogStr, g_hitCount];
 }
 
 - (void)onSwitchChanged:(UISwitch *)sender {
