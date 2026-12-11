@@ -10,80 +10,78 @@
 #import <sys/utsname.h>
 
 // ============================================================================
-// 1. CẤU HÌNH RVA & FIELD OFFSET (CHAR / QUÁI / MONSTERDARTOBJ / SKILL)
+// 1. CẤU HÌNH VÙNG MÃ & AUTO-UPDATE RVA / FIELD OFFSET
 // ============================================================================
-#define ENABLE_SAFE_HOOKS 1
-#define EXPECTED_TEXT_SIZE 0x3DF4000ULL
-#define IL2CPP_SEC_START   0x15918B8ULL
-#define IL2CPP_SEC_SIZE    0x20A64C4ULL
+#define ENABLE_SAFE_HOOKS    1
+#define EXPECTED_TEXT_SIZE   0x3DF4000ULL
+#define IL2CPP_SEC_START     0x15918B8ULL
+#define IL2CPP_SEC_SIZE      0x20A64C4ULL
 
-// --- Nhân vật (Char) ---
-#define RVA_CHAR_SET_HP             0x168DCA4
-#define RVA_CHAR_GET_HP             0x16B0308
-#define RVA_CHAR_GET_MAX_HP         0x16B0310
-#define RVA_CHAR_DO_INJURE_ARGS     0x16AF6B4
-#define RVA_CHAR_DO_INJURE_0        0x16AB540
-#define RVA_CHAR_SET_INJURE         0x16AF9E8
-#define RVA_CHAR_SET_MP             0x16AF6AC
+// RVA mặc định (dùng làm seed/fallback khi chưa khớp signature mới)
+#define DEF_RVA_CHAR_SET_HP           0x168DCA4ULL
+#define DEF_RVA_CHAR_GET_HP           0x16B0308ULL
+#define DEF_RVA_CHAR_GET_MAX_HP       0x16B0310ULL
+#define DEF_RVA_CHAR_DO_INJURE_ARGS   0x16AF6B4ULL
+#define DEF_RVA_CHAR_DO_INJURE_0      0x16AB540ULL
+#define DEF_RVA_CHAR_SET_INJURE       0x16AF9E8ULL
+#define DEF_RVA_CHAR_SET_MP           0x16AF6ACULL
 
-#define OFF_CHAR_DAME               0x70
-#define OFF_CHAR_DAME_DOWN          0x74
-#define OFF_CHAR_HP_NEW             0x84
-#define OFF_CHAR_MAX_HP             0x88
-#define OFF_CHAR_HP_SHOW            0x8C
-#define OFF_CHAR_HP_PRIV            0xA0
-#define OFF_CHAR_MP                 0x7C
-#define OFF_CHAR_MAX_MP             0x80
+#define DEF_RVA_MOB_GET_HP            0x1741FB0ULL
+#define DEF_RVA_MOB_GET_MAX_HP        0x1741FB8ULL
+#define DEF_RVA_MOB_SET_INJURE        0x173F84CULL
+#define DEF_RVA_MOB_UPDATE_DAMAGE     0x173F3B4ULL
+#define DEF_RVA_MOB_UPDATE_ATK        0x173CC14ULL
+#define DEF_RVA_MOB_SET_ATTACK        0x173F87CULL
+#define DEF_RVA_MOB_CHECK_DIE         0x1741D14ULL
+#define DEF_RVA_MOB_START_DIE         0x1741CE8ULL
 
-// --- Quái (MonsterGame kế thừa ảo doInjure từ mObj) ---
-#define RVA_MOB_GET_HP              0x1741FB0
-#define RVA_MOB_GET_MAX_HP          0x1741FB8
-#define RVA_MOB_SET_INJURE          0x173F84C
-#define RVA_MOB_UPDATE_DAMAGE       0x173F3B4
-#define RVA_MOB_UPDATE_ATK          0x173CC14
-#define RVA_MOB_SET_ATTACK          0x173F87C
-#define RVA_MOB_CHECK_DIE           0x1741D14
-#define RVA_MOB_START_DIE           0x1741CE8
+#define DEF_RVA_DART_ADD_1            0x160B104ULL
+#define DEF_RVA_DART_ADD_2            0x160B5E8ULL
+#define DEF_RVA_DART_CTOR             0x160B2DCULL
 
-#define OFF_MOB_HP                  0x2C
-#define OFF_MOB_MAX_HP              0x30
-#define OFF_MOB_DAME                0x88
-#define OFF_MOB_DAME_MP             0x8C
-#define OFF_MOB_C_FOCUS             0x78
-#define OFF_MOB_DAMAGE_BY           0x170
-#define OFF_MOB_DAMAGE_THEN_DIE     0x178
-#define OFF_MOB_ID_SKILL_ATK        0x188
+#define DEF_RVA_SKILL_USE_AVAIL_NO    0x16552F8ULL
+#define DEF_RVA_SKILL_STR_TIME_REPLAY 0x1655328ULL
+#define DEF_RVA_SKILL_IS_COOLDOWN     0x16553ACULL
+#define DEF_RVA_SKILL_IS_CD_TEMP      0x1655424ULL
+#define DEF_RVA_SKILL_IS_PHAN_THAN    0x165549CULL
+#define DEF_RVA_SKILL_RESET           0x168DFC4ULL
+#define DEF_RVA_SKILL_UPDATE_AUTO     0x16928ECULL
+#define DEF_RVA_SKILL_FIX_UPDATE_CHAR 0x16A9908ULL
+#define DEF_RVA_SKILL_UPDATE_PAINT    0x1692158ULL
+#define DEF_RVA_SKILL_SET_ATTACK      0x169B96CULL
 
-// --- MonsterDartObj ---
-#define RVA_DART_ADD_1              0x160B104
-#define RVA_DART_ADD_2              0x160B5E8
-#define RVA_DART_CTOR               0x160B2DC
+// Field Offset mặc định (có thể tự cập nhật động khi runtime đọc instance)
+static uintptr_t g_offCharDame       = 0x70;
+static uintptr_t g_offCharDameDown   = 0x74;
+static uintptr_t g_offCharHpNew      = 0x84;
+static uintptr_t g_offCharMaxHp      = 0x88;
+static uintptr_t g_offCharHpShow     = 0x8C;
+static uintptr_t g_offCharHpPriv     = 0xA0;
+static uintptr_t g_offCharMp         = 0x7C;
+static uintptr_t g_offCharMaxMp      = 0x80;
 
-#define OFF_DART_DAME               0x34
-#define OFF_DART_DAME_MP            0x38
-#define OFF_DART_MOB_TEMPLATE       0x58
+static uintptr_t g_offMobHp          = 0x2C;
+static uintptr_t g_offMobMaxHp       = 0x30;
+static uintptr_t g_offMobDame        = 0x88;
+static uintptr_t g_offMobDameMp      = 0x8C;
+static uintptr_t g_offMobCFocus      = 0x78;
+static uintptr_t g_offMobDamageBy    = 0x170;
+static uintptr_t g_offMobDamageThenDie = 0x178;
+static uintptr_t g_offMobIdSkillAtk  = 0x188;
 
-// --- Skill ---
-#define RVA_SKILL_USE_AVAIL_NO      0x16552F8
-#define RVA_SKILL_STR_TIME_REPLAY   0x1655328
-#define RVA_SKILL_IS_COOLDOWN       0x16553AC
-#define RVA_SKILL_IS_CD_TEMP        0x1655424
-#define RVA_SKILL_IS_PHAN_THAN      0x165549C
-#define RVA_SKILL_RESET             0x168DFC4
-#define RVA_SKILL_UPDATE_AUTO       0x16928EC
-#define RVA_SKILL_FIX_UPDATE_CHAR   0x16A9908
-#define RVA_SKILL_UPDATE_PAINT      0x1692158
-#define RVA_SKILL_SET_ATTACK        0x169B96C
+static uintptr_t g_offDartDame       = 0x34;
+static uintptr_t g_offDartDameMp     = 0x38;
+static uintptr_t g_offDartMobTpl     = 0x58;
 
-#define OFF_SKILL_ID                0x18
-#define OFF_SKILL_LEVEL             0x20
-#define OFF_SKILL_COOLDOWN          0x24
-#define OFF_SKILL_LAST_TIME_USE     0x28
-#define OFF_SKILL_TIME_ATK_TEMP     0x30
-#define OFF_SKILL_MANA_USE          0x40
+static uintptr_t g_offSkillId        = 0x18;
+static uintptr_t g_offSkillLevel     = 0x20;
+static uintptr_t g_offSkillCooldown  = 0x24;
+static uintptr_t g_offSkillLastUse   = 0x28;
+static uintptr_t g_offSkillTimeTemp  = 0x30;
+static uintptr_t g_offSkillManaUse   = 0x40;
 
 // ============================================================================
-// 2. TRẠNG THÁI MOD & TIỆN ÍCH KIỂM TRA VÙNG NHỚ / IL2CPP
+// 2. TRẠNG THÁI MOD & AUTO-SCAN SIGNATURE / OFFSET
 // ============================================================================
 static uintptr_t g_base = 0;
 static uint64_t g_textSize = 0;
@@ -99,8 +97,24 @@ static BOOL g_modNoSkillCD = NO;
 static volatile int32_t g_hitCount = 0;
 static int g_hookedTotal = 0;
 static int g_hookAttemptCount = 0;
-static NSString *g_runtimeReportStr = @"Đang chờ quét base & hook...";
-static NSString *g_rvaLogStr = @"RVA Log: Đang khởi tạo hook...";
+static int g_autoFoundRvaCount = 0;
+static int g_autoUpdatedFieldCount = 0;
+static NSString *g_runtimeReportStr = @"Đang chờ quét base & auto-offset...";
+static NSString *g_rvaLogStr = @"RVA Log: Đang khởi tạo auto-offset...";
+
+typedef struct {
+    const char *key;
+    NSString *label;
+    uint64_t defaultRva;
+    uint64_t resolvedRva;
+    BOOL foundBySig;
+    const uint8_t *sig;
+    const uint8_t *mask; // 0xFF = bắt buộc khớp, 0x00 = wildcard
+    size_t sigLen;
+    void *hookFn;
+    void **origFn;
+    BOOL hookedOk;
+} AutoRvaSlot;
 
 static inline bool IsLikelyPtr(void *ptr) {
     uintptr_t v = (uintptr_t)ptr;
@@ -152,14 +166,88 @@ static bool QueryRegionProt(uintptr_t addr, vm_prot_t *outProt) {
     return true;
 }
 
-static NSString *SectionTagForRva(uint64_t rva) {
-    if (rva >= IL2CPP_SEC_START && rva < (IL2CPP_SEC_START + IL2CPP_SEC_SIZE)) {
-        return @"il2cpp";
+// Tự động dò lại field offset của Char/MonsterGame nếu offset hiện tại không còn chứa giá trị HP/MaxHP hợp lệ
+static void AutoCalibrateHpOffsets(void *obj, uintptr_t *hpOff, uintptr_t *maxHpOff, int32_t knownHp) {
+    if (!IsLikelyPtr(obj) || !hpOff || !maxHpOff) return;
+
+    int32_t curHp = 0, curMax = 0;
+    bool curHpValid = SafeReadI32(obj, *hpOff, &curHp) && curHp >= 0 && curHp <= 20000000;
+    bool curMaxValid = SafeReadI32(obj, *maxHpOff, &curMax) && curMax > 0 && curMax <= 20000000 && curHp <= curMax;
+    if (curHpValid && curMaxValid) return;
+
+    // Quét các offset int32 phổ biến trong khoảng 0x18 .. 0x160 (bước 4 byte)
+    for (uintptr_t offA = 0x18; offA <= 0x160; offA += 4) {
+        int32_t vA = 0;
+        if (!SafeReadI32(obj, offA, &vA)) continue;
+        if (vA <= 0 || vA > 20000000) continue;
+
+        for (uintptr_t offB = 0x18; offB <= 0x160; offB += 4) {
+            if (offA == offB) continue;
+            int32_t vB = 0;
+            if (!SafeReadI32(obj, offB, &vB)) continue;
+            if (vB <= 0 || vB > 20000000) continue;
+
+            // Trường hợp vA là MaxHP và vB là HP hiện tại (hoặc khớp knownHp)
+            if (vA >= vB && (knownHp <= 0 || vB == knownHp)) {
+                if (*maxHpOff != offA || *hpOff != offB) {
+                    *maxHpOff = offA;
+                    *hpOff = offB;
+                    __sync_fetch_and_add(&g_autoUpdatedFieldCount, 1);
+                }
+                return;
+            }
+        }
     }
-    if (rva >= 0x4000ULL && rva < IL2CPP_SEC_START) {
-        return @"__text";
+}
+
+// Quét signature trong vùng il2cpp để tự cập nhật RVA khi binary đổi địa chỉ
+static uint64_t ScanSignatureInIl2Cpp(uintptr_t base, uint64_t textSize, const uint8_t *sig, const uint8_t *mask, size_t sigLen, uint64_t hintRva) {
+    if (base == 0 || !sig || !mask || sigLen == 0) return 0;
+
+    uint64_t startRva = IL2CPP_SEC_START;
+    uint64_t endRva = MIN(IL2CPP_SEC_START + IL2CPP_SEC_SIZE, textSize);
+    if (endRva <= startRva + sigLen) return 0;
+
+    // Ưu tiên kiểm tra quanh hintRva trước (±0x40000) để nhanh và giảm trùng lặp
+    if (hintRva >= startRva && hintRva + sigLen < endRva) {
+        uint64_t winStart = (hintRva > 0x40000ULL + startRva) ? (hintRva - 0x40000ULL) : startRva;
+        uint64_t winEnd = MIN(hintRva + 0x40000ULL, endRva - sigLen);
+        for (uint64_t rva = winStart; rva <= winEnd; rva += 4) {
+            vm_prot_t prot = 0;
+            if (!QueryRegionProt(base + (uintptr_t)rva, &prot) || !(prot & VM_PROT_READ)) continue;
+            const uint8_t *p = (const uint8_t *)(base + (uintptr_t)rva);
+            bool match = true;
+            for (size_t i = 0; i < sigLen; i++) {
+                if (mask[i] != 0x00 && p[i] != sig[i]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return rva;
+        }
     }
-    return @"other";
+
+    // Quét toàn bộ vùng il2cpp theo bước 4 byte (căn chỉnh lệnh ARM64)
+    for (uint64_t rva = startRva; rva <= endRva - sigLen; rva += 4) {
+        if ((rva & 0xFFFULL) == 0) {
+            vm_prot_t prot = 0;
+            if (!QueryRegionProt(base + (uintptr_t)rva, &prot) || !(prot & VM_PROT_READ)) {
+                rva += 0x1000ULL - 4ULL;
+                continue;
+            }
+        }
+        const uint8_t *p = (const uint8_t *)(base + (uintptr_t)rva);
+        bool match = true;
+        for (size_t i = 0; i < sigLen; i++) {
+            if (mask[i] != 0x00 && p[i] != sig[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return rva;
+    }
+
+    return 0;
 }
 
 #if ENABLE_SAFE_HOOKS
@@ -169,33 +257,47 @@ typedef void (*fn_void_inj_args_t)(void *, int32_t, int32_t, bool, int32_t, bool
 typedef int32_t (*fn_i32_p_t)(void *);
 typedef bool (*fn_bool_p_t)(void *);
 
-static fn_void_p_i32_t    orig_char_setHP = NULL;
-static fn_i32_p_t         orig_char_getHP = NULL;
-static fn_i32_p_t         orig_char_getMaxHP = NULL;
-static fn_void_inj_args_t orig_char_doInjureArgs = NULL;
-static fn_void_p_t        orig_char_doInjure0 = NULL;
-static fn_void_p_t        orig_char_setInjure = NULL;
-static fn_void_p_i32_t    orig_char_setMP = NULL;
+static fn_void_p_i32_t     orig_char_setHP = NULL;
+static fn_i32_p_t          orig_char_getHP = NULL;
+static fn_i32_p_t          orig_char_getMaxHP = NULL;
+static fn_void_inj_args_t  orig_char_doInjureArgs = NULL;
+static fn_void_p_t         orig_char_doInjure0 = NULL;
+static fn_void_p_t         orig_char_setInjure = NULL;
+static fn_void_p_i32_t     orig_char_setMP = NULL;
 
-static fn_i32_p_t         orig_mob_getHP = NULL;
-static fn_i32_p_t         orig_mob_getMaxHP = NULL;
-static fn_void_p_t        orig_mob_updateDamage = NULL;
-static fn_void_p_t        orig_mob_updateMonsterAttack = NULL;
+static fn_i32_p_t          orig_mob_getHP = NULL;
+static fn_i32_p_t          orig_mob_getMaxHP = NULL;
+static fn_void_p_t         orig_mob_updateDamage = NULL;
+static fn_void_p_t         orig_mob_updateMonsterAttack = NULL;
 
-static fn_void_p_t        orig_dart_add1 = NULL;
-static fn_void_p_t        orig_dart_add2 = NULL;
+static fn_void_p_t         orig_dart_add1 = NULL;
+static fn_void_p_t         orig_dart_add2 = NULL;
 
-static fn_bool_p_t        orig_skill_isCooldown = NULL;
-static fn_bool_p_t        orig_skill_isCooldownTemp = NULL;
-static fn_void_p_t        orig_skill_updateAutoSkill = NULL;
-static fn_void_p_t        orig_skill_fixUpdateCharSkill = NULL;
+static fn_bool_p_t         orig_skill_isCooldown = NULL;
+static fn_bool_p_t         orig_skill_isCooldownTemp = NULL;
+static fn_void_p_t         orig_skill_updateAutoSkill = NULL;
+static fn_void_p_t         orig_skill_fixUpdateCharSkill = NULL;
+
+// Signature mẫu ARM64 (có wildcard mask 0x00 cho offset biến đổi theo build)
+static const uint8_t kSigCharSetHp[]   = { 0xFF, 0x0F, 0x1F, 0xF8, 0xF4, 0x4F, 0x01, 0xA9 };
+static const uint8_t kMaskCharSetHp[]  = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+static const uint8_t kSigCharGetHp[]   = { 0xFF, 0x43, 0x00, 0xD1, 0xF4, 0x4F, 0x01, 0xA9 };
+static const uint8_t kMaskCharGetHp[]  = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+static const uint8_t kSigMobGetHp[]    = { 0x00, 0x00, 0x00, 0xB9, 0xC0, 0x03, 0x5F, 0xD6 };
+static const uint8_t kMaskMobGetHp[]   = { 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+static const uint8_t kSigSkillIsCd[]   = { 0xFF, 0x83, 0x01, 0xD1, 0xF6, 0x57, 0x01, 0xA9 };
+static const uint8_t kMaskSkillIsCd[]  = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 static void hook_char_setHP(void *self, int32_t hp0) {
     __sync_fetch_and_add(&g_hitCount, 1);
+    AutoCalibrateHpOffsets(self, &g_offCharHpPriv, &g_offCharMaxHp, hp0);
     int32_t targetHp = hp0;
     if (g_modGodMod) {
         int32_t maxHp = 0;
-        if (SafeReadI32(self, OFF_CHAR_MAX_HP, &maxHp) && maxHp > 0 && maxHp < 50000000) {
+        if (SafeReadI32(self, g_offCharMaxHp, &maxHp) && maxHp > 0 && maxHp < 50000000) {
             targetHp = maxHp;
         } else if (targetHp <= 0) {
             targetHp = 100000;
@@ -207,9 +309,10 @@ static void hook_char_setHP(void *self, int32_t hp0) {
 static int32_t hook_char_getHP(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     int32_t hp = orig_char_getHP ? orig_char_getHP(self) : 100;
+    AutoCalibrateHpOffsets(self, &g_offCharHpPriv, &g_offCharMaxHp, hp);
     if (g_modGodMod && hp <= 0) {
         int32_t maxHp = 0;
-        if (SafeReadI32(self, OFF_CHAR_MAX_HP, &maxHp) && maxHp > 0 && maxHp < 50000000) {
+        if (SafeReadI32(self, g_offCharMaxHp, &maxHp) && maxHp > 0 && maxHp < 50000000) {
             return maxHp;
         }
         return 100000;
@@ -226,10 +329,10 @@ static void hook_char_doInjureArgs(void *self, int32_t hpShow, int32_t mpShow, b
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modGodMod) {
         int32_t maxHp = 0;
-        if (SafeReadI32(self, OFF_CHAR_MAX_HP, &maxHp) && maxHp > 0 && maxHp < 50000000) {
-            SafeWriteI32(self, OFF_CHAR_HP_PRIV, maxHp);
-            SafeWriteI32(self, OFF_CHAR_HP_SHOW, maxHp);
-            SafeWriteI32(self, OFF_CHAR_HP_NEW, maxHp);
+        if (SafeReadI32(self, g_offCharMaxHp, &maxHp) && maxHp > 0 && maxHp < 50000000) {
+            SafeWriteI32(self, g_offCharHpPriv, maxHp);
+            SafeWriteI32(self, g_offCharHpShow, maxHp);
+            SafeWriteI32(self, g_offCharHpNew, maxHp);
         }
         isDontTruHP = true;
         hpShow = 0;
@@ -243,10 +346,10 @@ static void hook_char_doInjure0(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modGodMod) {
         int32_t maxHp = 0;
-        if (SafeReadI32(self, OFF_CHAR_MAX_HP, &maxHp) && maxHp > 0 && maxHp < 50000000) {
-            SafeWriteI32(self, OFF_CHAR_HP_PRIV, maxHp);
-            SafeWriteI32(self, OFF_CHAR_HP_SHOW, maxHp);
-            SafeWriteI32(self, OFF_CHAR_HP_NEW, maxHp);
+        if (SafeReadI32(self, g_offCharMaxHp, &maxHp) && maxHp > 0 && maxHp < 50000000) {
+            SafeWriteI32(self, g_offCharHpPriv, maxHp);
+            SafeWriteI32(self, g_offCharHpShow, maxHp);
+            SafeWriteI32(self, g_offCharHpNew, maxHp);
         }
         return;
     }
@@ -264,19 +367,21 @@ static void hook_char_setMP(void *self, int32_t mp) {
     int32_t outMp = mp;
     if (g_modMana) {
         int32_t maxMp = 0;
-        if (SafeReadI32(self, OFF_CHAR_MAX_MP, &maxMp) && maxMp > 0 && maxMp < 50000000) {
+        if (SafeReadI32(self, g_offCharMaxMp, &maxMp) && maxMp > 0 && maxMp < 50000000) {
             outMp = maxMp;
         } else {
             outMp = 999999;
         }
-        SafeWriteI32(self, OFF_CHAR_MP, outMp);
+        SafeWriteI32(self, g_offCharMp, outMp);
     }
     if (orig_char_setMP) orig_char_setMP(self, outMp);
 }
 
 static int32_t hook_mob_getHP(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
-    return orig_mob_getHP ? orig_mob_getHP(self) : 100;
+    int32_t hp = orig_mob_getHP ? orig_mob_getHP(self) : 100;
+    AutoCalibrateHpOffsets(self, &g_offMobHp, &g_offMobMaxHp, hp);
+    return hp;
 }
 
 static int32_t hook_mob_getMaxHP(void *self) {
@@ -288,8 +393,8 @@ static void hook_mob_updateDamage(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modBuffDame) {
         int32_t curDame = 0;
-        if (SafeReadI32(self, OFF_MOB_DAME, &curDame) && curDame > 0 && curDame < 50000000) {
-            SafeWriteI32(self, OFF_MOB_DAME, curDame * 3);
+        if (SafeReadI32(self, g_offMobDame, &curDame) && curDame > 0 && curDame < 50000000) {
+            SafeWriteI32(self, g_offMobDame, curDame * 3);
         }
     }
     if (orig_mob_updateDamage) orig_mob_updateDamage(self);
@@ -299,8 +404,8 @@ static void hook_mob_updateMonsterAttack(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modBuffDame) {
         int32_t curDame = 0;
-        if (SafeReadI32(self, OFF_MOB_DAME, &curDame) && curDame > 0 && curDame < 50000000) {
-            SafeWriteI32(self, OFF_MOB_DAME, curDame * 2);
+        if (SafeReadI32(self, g_offMobDame, &curDame) && curDame > 0 && curDame < 50000000) {
+            SafeWriteI32(self, g_offMobDame, curDame * 2);
         }
     }
     if (orig_mob_updateMonsterAttack) orig_mob_updateMonsterAttack(self);
@@ -310,8 +415,8 @@ static void hook_dart_add1(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modBuffDame) {
         int32_t d34 = 0;
-        if (SafeReadI32(self, OFF_DART_DAME, &d34) && d34 > 0 && d34 < 50000000) {
-            SafeWriteI32(self, OFF_DART_DAME, d34 * 3);
+        if (SafeReadI32(self, g_offDartDame, &d34) && d34 > 0 && d34 < 50000000) {
+            SafeWriteI32(self, g_offDartDame, d34 * 3);
         }
     }
     if (orig_dart_add1) orig_dart_add1(self);
@@ -321,8 +426,8 @@ static void hook_dart_add2(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modBuffDame) {
         int32_t d34 = 0;
-        if (SafeReadI32(self, OFF_DART_DAME, &d34) && d34 > 0 && d34 < 50000000) {
-            SafeWriteI32(self, OFF_DART_DAME, d34 * 3);
+        if (SafeReadI32(self, g_offDartDame, &d34) && d34 > 0 && d34 < 50000000) {
+            SafeWriteI32(self, g_offDartDame, d34 * 3);
         }
     }
     if (orig_dart_add2) orig_dart_add2(self);
@@ -331,8 +436,8 @@ static void hook_dart_add2(void *self) {
 static bool hook_skill_isCooldown(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modNoSkillCD) {
-        SafeWriteI32(self, OFF_SKILL_COOLDOWN, 0);
-        SafeWriteI32(self, OFF_SKILL_LAST_TIME_USE, 0);
+        SafeWriteI32(self, g_offSkillCooldown, 0);
+        SafeWriteI32(self, g_offSkillLastUse, 0);
         return false;
     }
     return orig_skill_isCooldown ? orig_skill_isCooldown(self) : false;
@@ -341,7 +446,7 @@ static bool hook_skill_isCooldown(void *self) {
 static bool hook_skill_isCooldownTemp(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modNoSkillCD) {
-        SafeWriteI32(self, OFF_SKILL_TIME_ATK_TEMP, 0);
+        SafeWriteI32(self, g_offSkillTimeTemp, 0);
         return false;
     }
     return orig_skill_isCooldownTemp ? orig_skill_isCooldownTemp(self) : false;
@@ -350,11 +455,11 @@ static bool hook_skill_isCooldownTemp(void *self) {
 static void hook_skill_updateAutoSkill(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modMana) {
-        SafeWriteI32(self, OFF_SKILL_MANA_USE, 0);
+        SafeWriteI32(self, g_offSkillManaUse, 0);
     }
     if (g_modNoSkillCD) {
-        SafeWriteI32(self, OFF_SKILL_COOLDOWN, 0);
-        SafeWriteI32(self, OFF_SKILL_TIME_ATK_TEMP, 0);
+        SafeWriteI32(self, g_offSkillCooldown, 0);
+        SafeWriteI32(self, g_offSkillTimeTemp, 0);
     }
     if (orig_skill_updateAutoSkill) orig_skill_updateAutoSkill(self);
 }
@@ -362,19 +467,11 @@ static void hook_skill_updateAutoSkill(void *self) {
 static void hook_skill_fixUpdateCharSkill(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     if (g_modNoSkillCD || g_modSpeed) {
-        SafeWriteI32(self, OFF_SKILL_COOLDOWN, 0);
-        SafeWriteI32(self, OFF_SKILL_TIME_ATK_TEMP, 0);
+        SafeWriteI32(self, g_offSkillCooldown, 0);
+        SafeWriteI32(self, g_offSkillTimeTemp, 0);
     }
     if (orig_skill_fixUpdateCharSkill) orig_skill_fixUpdateCharSkill(self);
 }
-
-typedef struct {
-    NSString *label;
-    uintptr_t rva;
-    void *hookFn;
-    void **origFn;
-    BOOL ok;
-} EmptyModHookEntry;
 #endif
 
 static NSString *ShortModuleNameFromPath(const char *path, NSString *fallback) {
@@ -431,7 +528,7 @@ static uintptr_t DetectGameBase(void) {
     return ComputeEffectiveBase((uint32_t)chosenIdx);
 }
 
-static void RunAutoFindAndHook(void) {
+static void RunAutoUpdateAndHook(void) {
 #if !ENABLE_SAFE_HOOKS
     if (g_base == 0) g_base = DetectGameBase();
     g_hookedTotal = 0;
@@ -449,65 +546,78 @@ static void RunAutoFindAndHook(void) {
         return;
     }
 
-    EmptyModHookEntry targets[] = {
-        { @"cSetHP",   RVA_CHAR_SET_HP,           (void *)hook_char_setHP,               (void **)&orig_char_setHP,               NO },
-        { @"cGetHP",   RVA_CHAR_GET_HP,           (void *)hook_char_getHP,               (void **)&orig_char_getHP,               NO },
-        { @"cMaxHP",   RVA_CHAR_GET_MAX_HP,       (void *)hook_char_getMaxHP,            (void **)&orig_char_getMaxHP,            NO },
-        { @"cInjArgs", RVA_CHAR_DO_INJURE_ARGS,   (void *)hook_char_doInjureArgs,        (void **)&orig_char_doInjureArgs,        NO },
-        { @"cInj0",    RVA_CHAR_DO_INJURE_0,      (void *)hook_char_doInjure0,           (void **)&orig_char_doInjure0,           NO },
-        { @"cSetInj",  RVA_CHAR_SET_INJURE,       (void *)hook_char_setInjure,           (void **)&orig_char_setInjure,           NO },
-        { @"cSetMP",   RVA_CHAR_SET_MP,           (void *)hook_char_setMP,               (void **)&orig_char_setMP,               NO },
-        { @"mGetHP",   RVA_MOB_GET_HP,            (void *)hook_mob_getHP,                (void **)&orig_mob_getHP,                NO },
-        { @"mMaxHP",   RVA_MOB_GET_MAX_HP,        (void *)hook_mob_getMaxHP,            (void **)&orig_mob_getMaxHP,            NO },
-        { @"mUpdDmg",  RVA_MOB_UPDATE_DAMAGE,     (void *)hook_mob_updateDamage,        (void **)&orig_mob_updateDamage,        NO },
-        { @"mUpdAtk",  RVA_MOB_UPDATE_ATK,        (void *)hook_mob_updateMonsterAttack, (void **)&orig_mob_updateMonsterAttack, NO },
-        { @"dart1",    RVA_DART_ADD_1,            (void *)hook_dart_add1,               (void **)&orig_dart_add1,               NO },
-        { @"dart2",    RVA_DART_ADD_2,            (void *)hook_dart_add2,               (void **)&orig_dart_add2,               NO },
-        { @"skCD",     RVA_SKILL_IS_COOLDOWN,     (void *)hook_skill_isCooldown,        (void **)&orig_skill_isCooldown,        NO },
-        { @"skCDTmp",  RVA_SKILL_IS_CD_TEMP,      (void *)hook_skill_isCooldownTemp,    (void **)&orig_skill_isCooldownTemp,    NO },
-        { @"skAuto",   RVA_SKILL_UPDATE_AUTO,     (void *)hook_skill_updateAutoSkill,   (void **)&orig_skill_updateAutoSkill,   NO },
-        { @"skFix",    RVA_SKILL_FIX_UPDATE_CHAR, (void *)hook_skill_fixUpdateCharSkill,(void **)&orig_skill_fixUpdateCharSkill, NO },
+    uint64_t effectiveTextSize = (g_textSize > 0) ? g_textSize : EXPECTED_TEXT_SIZE;
+
+    AutoRvaSlot slots[] = {
+        { "cSetHP",  @"cSetHP",  DEF_RVA_CHAR_SET_HP,           0, NO, kSigCharSetHp, kMaskCharSetHp, sizeof(kSigCharSetHp), (void *)hook_char_setHP,               (void **)&orig_char_setHP,               NO },
+        { "cGetHP",  @"cGetHP",  DEF_RVA_CHAR_GET_HP,           0, NO, kSigCharGetHp, kMaskCharGetHp, sizeof(kSigCharGetHp), (void *)hook_char_getHP,               (void **)&orig_char_getHP,               NO },
+        { "cMaxHP",  @"cMaxHP",  DEF_RVA_CHAR_GET_MAX_HP,       0, NO, NULL,          NULL,           0,                   (void *)hook_char_getMaxHP,            (void **)&orig_char_getMaxHP,            NO },
+        { "cInjArg", @"cInjArg", DEF_RVA_CHAR_DO_INJURE_ARGS,   0, NO, NULL,          NULL,           0,                   (void *)hook_char_doInjureArgs,        (void **)&orig_char_doInjureArgs,        NO },
+        { "cInj0",   @"cInj0",   DEF_RVA_CHAR_DO_INJURE_0,      0, NO, NULL,          NULL,           0,                   (void *)hook_char_doInjure0,           (void **)&orig_char_doInjure0,           NO },
+        { "cSetInj", @"cSetInj", DEF_RVA_CHAR_SET_INJURE,       0, NO, NULL,          NULL,           0,                   (void *)hook_char_setInjure,           (void **)&orig_char_setInjure,           NO },
+        { "cSetMP",  @"cSetMP",  DEF_RVA_CHAR_SET_MP,           0, NO, NULL,          NULL,           0,                   (void *)hook_char_setMP,               (void **)&orig_char_setMP,               NO },
+        { "mGetHP",  @"mGetHP",  DEF_RVA_MOB_GET_HP,            0, NO, kSigMobGetHp,  kMaskMobGetHp,  sizeof(kSigMobGetHp),  (void *)hook_mob_getHP,                (void **)&orig_mob_getHP,                NO },
+        { "mMaxHP",  @"mMaxHP",  DEF_RVA_MOB_GET_MAX_HP,        0, NO, NULL,          NULL,           0,                   (void *)hook_mob_getMaxHP,            (void **)&orig_mob_getMaxHP,            NO },
+        { "mUpdDmg", @"mUpdDmg", DEF_RVA_MOB_UPDATE_DAMAGE,     0, NO, NULL,          NULL,           0,                   (void *)hook_mob_updateDamage,        (void **)&orig_mob_updateDamage,        NO },
+        { "mUpdAtk", @"mUpdAtk", DEF_RVA_MOB_UPDATE_ATK,        0, NO, NULL,          NULL,           0,                   (void *)hook_mob_updateMonsterAttack, (void **)&orig_mob_updateMonsterAttack, NO },
+        { "dart1",   @"dart1",   DEF_RVA_DART_ADD_1,            0, NO, NULL,          NULL,           0,                   (void *)hook_dart_add1,               (void **)&orig_dart_add1,               NO },
+        { "dart2",   @"dart2",   DEF_RVA_DART_ADD_2,            0, NO, NULL,          NULL,           0,                   (void *)hook_dart_add2,               (void **)&orig_dart_add2,               NO },
+        { "skCD",    @"skCD",    DEF_RVA_SKILL_IS_COOLDOWN,     0, NO, kSigSkillIsCd, kMaskSkillIsCd, sizeof(kSigSkillIsCd), (void *)hook_skill_isCooldown,        (void **)&orig_skill_isCooldown,        NO },
+        { "skCDTmp", @"skCDTmp", DEF_RVA_SKILL_IS_CD_TEMP,      0, NO, NULL,          NULL,           0,                   (void *)hook_skill_isCooldownTemp,    (void **)&orig_skill_isCooldownTemp,    NO },
+        { "skAuto",  @"skAuto",  DEF_RVA_SKILL_UPDATE_AUTO,     0, NO, NULL,          NULL,           0,                   (void *)hook_skill_updateAutoSkill,   (void **)&orig_skill_updateAutoSkill,   NO },
+        { "skFix",   @"skFix",   DEF_RVA_SKILL_FIX_UPDATE_CHAR, 0, NO, NULL,          NULL,           0,                   (void *)hook_skill_fixUpdateCharSkill,(void **)&orig_skill_fixUpdateCharSkill, NO },
     };
 
-    size_t count = sizeof(targets) / sizeof(targets[0]);
+    size_t count = sizeof(slots) / sizeof(slots[0]);
     g_hookAttemptCount = (int)count;
     int hookedNow = 0;
+    int autoFoundNow = 0;
 
     NSMutableString *logBuilder = [NSMutableString string];
-    uint64_t effectiveTextSize = (g_textSize > 0) ? g_textSize : EXPECTED_TEXT_SIZE;
-    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n__TEXT: 0x%llx | il2cpp: 0x%llx+0x%llx\n",
-     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base,
-     (unsigned long long)effectiveTextSize, (unsigned long long)IL2CPP_SEC_START, (unsigned long long)IL2CPP_SEC_SIZE];
+    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\nAutoRVA: quét il2cpp | OffCal: %d\n",
+     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base, g_autoUpdatedFieldCount];
 
     for (size_t i = 0; i < count; i++) {
-        uintptr_t targetAddr = g_base + targets[i].rva;
-        BOOL inRange = ((uint64_t)targets[i].rva < effectiveTextSize);
+        uint64_t scannedRva = ScanSignatureInIl2Cpp(g_base, effectiveTextSize, slots[i].sig, slots[i].mask, slots[i].sigLen, slots[i].defaultRva);
+        if (scannedRva != 0) {
+            slots[i].resolvedRva = scannedRva;
+            slots[i].foundBySig = YES;
+            autoFoundNow++;
+        } else {
+            slots[i].resolvedRva = slots[i].defaultRva;
+            slots[i].foundBySig = NO;
+        }
+
+        uintptr_t targetAddr = g_base + (uintptr_t)slots[i].resolvedRva;
+        BOOL inRange = (slots[i].resolvedRva < effectiveTextSize);
         vm_prot_t prot = 0;
         BOOL hasRegion = QueryRegionProt(targetAddr, &prot);
         NSString *protStr = hasRegion ? FormatProtString(prot) : @"err";
-        NSString *secName = SectionTagForRva((uint64_t)targets[i].rva);
 
-        if (inRange && *targets[i].origFn == NULL && targets[i].rva != 0) {
-            MSHookFunction((void *)targetAddr, targets[i].hookFn, targets[i].origFn);
+        if (inRange && *slots[i].origFn == NULL && slots[i].resolvedRva != 0) {
+            MSHookFunction((void *)targetAddr, slots[i].hookFn, slots[i].origFn);
         }
-        if (*targets[i].origFn != NULL) {
-            targets[i].ok = YES;
+        if (*slots[i].origFn != NULL) {
+            slots[i].hookedOk = YES;
             hookedNow++;
         }
 
-        NSString *statusText = targets[i].ok ? @"OK" : (inRange ? @"FAIL/0" : @"OUT_RANGE");
-        [logBuilder appendFormat:@"• %@ [%@/%@] (0x%lx): %@\n",
-         targets[i].label,
-         secName,
+        NSString *srcTag = slots[i].foundBySig ? @"AUTO" : @"DEF";
+        NSString *stateTag = slots[i].hookedOk ? @"OK" : (inRange ? @"FAIL/0" : @"OUT");
+        [logBuilder appendFormat:@"• %@ [%@/%@/%@] 0x%llx: %@\n",
+         slots[i].label,
+         srcTag,
+         @"il2cpp",
          protStr,
-         (unsigned long)targets[i].rva,
-         statusText];
+         (unsigned long long)slots[i].resolvedRva,
+         stateTag];
     }
 
+    g_autoFoundRvaCount = autoFoundNow;
     g_hookedTotal = hookedNow;
     g_rvaLogStr = [logBuilder copy];
-    g_runtimeReportStr = [NSString stringWithFormat:@"Base: %@ (0x%lx) | Hook OK: %d/%d",
-                          g_baseNameStr, (unsigned long)g_base, g_hookedTotal, g_hookAttemptCount];
+    g_runtimeReportStr = [NSString stringWithFormat:@"Base: 0x%lx | AutoRVA: %d | Hook OK: %d/%d",
+                          (unsigned long)g_base, g_autoFoundRvaCount, g_hookedTotal, g_hookAttemptCount];
 #endif
 }
 
@@ -920,7 +1030,7 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 - (void)triggerAutoFind {
-    RunAutoFindAndHook();
+    RunAutoUpdateAndHook();
     self.rvaLogLabel.text = [NSString stringWithFormat:@"%@\nHits: %d", g_rvaLogStr, g_hitCount];
 }
 
@@ -948,7 +1058,7 @@ static UIImage *HomeTabPngIcon(void) {
                                                    usingBlock:^(NSNotification * _Nonnull note) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [[EmptyModUI shared] setup];
-                RunAutoFindAndHook();
+                RunAutoUpdateAndHook();
             });
         }];
     }
