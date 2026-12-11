@@ -12,13 +12,12 @@ static BOOL g_AutoScanEnabled = YES;
 static BOOL g_ScanFields = YES;
 static BOOL g_ScanMethods = YES;
 
-// Các cờ chức năng mod để bạn gắn logic/offset sau khi quét
 static BOOL g_ModFeature1 = NO;
 static BOOL g_ModFeature2 = NO;
 static BOOL g_ModFeature3 = NO;
 
-static int g_CurrentTab = 0; // 0: Scanner & Mod, 1: Log Offset, 2: Chức Năng Mod, 3: Trạng Thái
-static int g_PriorityMode = 0; // 0: Role/HP, 1: Combat, 2: All
+static int g_CurrentTab = 0;
+static int g_PriorityMode = 0;
 static int g_ScanClassLimit = 180;
 static int g_ScanSuccessCount = 0;
 
@@ -310,14 +309,24 @@ static void RunAutoFindOffsetsScan(void) {
 }
 
 // ==========================================
-// 3. MENU XUYÊN CHẠM 2 CỘT (KHÔNG FOV)
+// 3. MENU XUYÊN CHẠM 2 CỘT (KHÓA KHUNG NGANG)
 // ==========================================
+static CGRect CurrentLandscapeRect(void) {
+    CGRect b = [UIScreen mainScreen].bounds;
+    CGFloat w = MAX(b.size.width, b.size.height);
+    CGFloat h = MIN(b.size.width, b.size.height);
+    return CGRectMake(0, 0, w, h);
+}
+
 @interface MenuHostRootVC : UIViewController
 @end
 @implementation MenuHostRootVC
 - (BOOL)shouldAutorotate { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    return UIInterfaceOrientationMaskAll;
+    return UIInterfaceOrientationMaskLandscape;
+}
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
+    return UIInterfaceOrientationLandscapeRight;
 }
 @end
 
@@ -412,23 +421,35 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
 }
 
 - (void)setupMenu {
-    if (g_OverlayWin && g_FabBtn) return;
+    if (g_OverlayWin && g_FabBtn) {
+        g_OverlayWin.hidden = NO;
+        [g_OverlayWin.rootViewController.view bringSubviewToFront:g_FabBtn];
+        return;
+    }
 
     UIWindowScene *scene = [self activeScene];
-    if (!scene) return;
+    CGRect landRect = CurrentLandscapeRect();
 
     ResolveTargetModuleBase();
     InitIl2CppAPI();
 
-    g_OverlayWin = [[PassthroughOverlayWindow alloc] initWithWindowScene:scene];
-    g_OverlayWin.windowLevel = UIWindowLevelNormal + 60;
+    if (scene) {
+        g_OverlayWin = [[PassthroughOverlayWindow alloc] initWithWindowScene:scene];
+    } else {
+        g_OverlayWin = [[PassthroughOverlayWindow alloc] initWithFrame:landRect];
+    }
+
+    g_OverlayWin.windowLevel = UIWindowLevelAlert + 50;
     g_OverlayWin.backgroundColor = [UIColor clearColor];
-    g_OverlayWin.rootViewController = [MenuHostRootVC new];
-    g_OverlayWin.rootViewController.view.backgroundColor = [UIColor clearColor];
+
+    MenuHostRootVC *rootVC = [MenuHostRootVC new];
+    rootVC.view.frame = landRect;
+    rootVC.view.backgroundColor = [UIColor clearColor];
+    g_OverlayWin.rootViewController = rootVC;
     g_OverlayWin.hidden = NO;
 
-    g_TopBanner = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 310, 24)];
-    g_TopBanner.backgroundColor = [UIColor colorWithRed:0.06f green:0.08f blue:0.10f alpha:0.82f];
+    g_TopBanner = [[UILabel alloc] initWithFrame:CGRectMake(24, 20, 290, 24)];
+    g_TopBanner.backgroundColor = [UIColor colorWithRed:0.06f green:0.08f blue:0.10f alpha:0.85f];
     g_TopBanner.textColor = [UIColor systemGreenColor];
     g_TopBanner.font = [UIFont fontWithName:@"Menlo-Bold" size:10] ?: [UIFont boldSystemFontOfSize:10];
     g_TopBanner.layer.cornerRadius = 6.0f;
@@ -437,26 +458,27 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     g_TopBanner.clipsToBounds = YES;
     g_TopBanner.userInteractionEnabled = NO;
     g_TopBanner.text = [NSString stringWithFormat:@" %@", g_ScanBannerStatus];
-    [g_OverlayWin.rootViewController.view addSubview:g_TopBanner];
+    [rootVC.view addSubview:g_TopBanner];
 
-    CGFloat sw = g_OverlayWin.bounds.size.width;
+    CGFloat sw = landRect.size.width;
     g_FabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    g_FabBtn.frame = CGRectMake(MAX(16.0f, sw - 68.0f), 44.0f, 46.0f, 46.0f);
-    g_FabBtn.layer.cornerRadius = 23.0f;
+    g_FabBtn.frame = CGRectMake(MAX(24.0f, sw - 80.0f), 54.0f, 48.0f, 48.0f);
+    g_FabBtn.layer.cornerRadius = 24.0f;
     g_FabBtn.layer.borderWidth = 1.5f;
     g_FabBtn.layer.borderColor = [UIColor systemBlueColor].CGColor;
     [self applyButtonStyle:g_FabBtn
                      title:@"M"
-                background:[UIColor colorWithRed:0.09f green:0.10f blue:0.13f alpha:0.92f]
+                background:[UIColor colorWithRed:0.09f green:0.10f blue:0.13f alpha:0.95f]
                  textColor:[UIColor whiteColor]
                    leftPad:0
-                      font:[UIFont boldSystemFontOfSize:14]
+                      font:[UIFont boldSystemFontOfSize:15]
                  alignment:UIControlContentHorizontalAlignmentCenter];
     [g_FabBtn addTarget:self action:@selector(toggleMainPanel) forControlEvents:UIControlEventTouchUpInside];
 
     UIPanGestureRecognizer *fabPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
     [g_FabBtn addGestureRecognizer:fabPan];
-    [g_OverlayWin.rootViewController.view addSubview:g_FabBtn];
+    [rootVC.view addSubview:g_FabBtn];
+    [rootVC.view bringSubviewToFront:g_FabBtn];
 }
 
 - (void)handleDrag:(UIPanGestureRecognizer *)gesture {
@@ -468,8 +490,8 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     CGFloat mw = v.superview.bounds.size.width;
     CGFloat mh = v.superview.bounds.size.height;
 
-    CGFloat nx = MAX(hw + 6.0f, MIN(mw - hw - 6.0f, v.center.x + delta.x));
-    CGFloat ny = MAX(hh + 6.0f, MIN(mh - hh - 6.0f, v.center.y + delta.y));
+    CGFloat nx = MAX(hw + 8.0f, MIN(mw - hw - 8.0f, v.center.x + delta.x));
+    CGFloat ny = MAX(hh + 8.0f, MIN(mh - hh - 8.0f, v.center.y + delta.y));
     v.center = CGPointMake(nx, ny);
     [gesture setTranslation:CGPointZero inView:v.superview];
 }
@@ -477,10 +499,11 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
 - (void)buildMainPanelIfNeeded {
     if (g_MainPanel) return;
 
-    CGFloat sw = g_OverlayWin.bounds.size.width;
-    CGFloat sh = g_OverlayWin.bounds.size.height;
-    CGFloat panelW = MIN(660.0f, MAX(500.0f, sw - 48.0f));
-    CGFloat panelH = MIN(360.0f, MAX(270.0f, sh - 44.0f));
+    CGRect landRect = CurrentLandscapeRect();
+    CGFloat sw = landRect.size.width;
+    CGFloat sh = landRect.size.height;
+    CGFloat panelW = MIN(640.0f, MAX(480.0f, sw - 64.0f));
+    CGFloat panelH = MIN(340.0f, MAX(250.0f, sh - 48.0f));
 
     g_MainPanel = [[UIView alloc] initWithFrame:CGRectMake((sw - panelW) * 0.5f, (sh - panelH) * 0.5f, panelW, panelH)];
     g_MainPanel.backgroundColor = [UIColor colorWithRed:0.06f green:0.07f blue:0.09f alpha:0.96f];
@@ -494,7 +517,6 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
 
     CGFloat sideW = 160.0f;
 
-    // Cột trái: Tiêu đề + Ô tìm kiếm + Danh mục
     UIView *leftCol = [[UIView alloc] initWithFrame:CGRectMake(0, 0, sideW, panelH)];
     leftCol.backgroundColor = [UIColor colorWithRed:0.08f green:0.09f blue:0.12f alpha:1.0f];
     leftCol.layer.cornerRadius = 12.0f;
@@ -539,7 +561,6 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
         [g_NavButtons addObject:btn];
     }
 
-    // Cột phải: Nút Scan Now + Thông báo trạng thái + 2 thẻ chức năng
     CGFloat rightX = sideW + 10.0f;
     CGFloat rightW = panelW - rightX - 10.0f;
     UIView *rightCol = [[UIView alloc] initWithFrame:CGRectMake(rightX, 10, rightW, panelH - 20)];
@@ -587,7 +608,6 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     CGFloat cardH = rightCol.bounds.size.height - cardTop;
     CGFloat halfW = (rightW - 10.0f) * 0.5f;
 
-    // Thẻ trái: Các nút chức năng mod & cấu hình quét
     UIView *leftCard = [[UIView alloc] initWithFrame:CGRectMake(0, cardTop, halfW, cardH)];
     leftCard.backgroundColor = [UIColor colorWithRed:0.09f green:0.11f blue:0.14f alpha:1.0f];
     leftCard.layer.cornerRadius = 8.0f;
@@ -596,26 +616,26 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     [rightCol addSubview:leftCard];
 
     [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 1" y:8 isOn:g_ModFeature1 action:@selector(toggleMod1:)];
-    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 2" y:40 isOn:g_ModFeature2 action:@selector(toggleMod2:)];
-    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 3" y:72 isOn:g_ModFeature3 action:@selector(toggleMod3:)];
-    [self addSwitchRowTo:leftCard title:@"Tự Động Quét" y:104 isOn:g_AutoScanEnabled action:@selector(toggleAutoScan:)];
-    [self addSwitchRowTo:leftCard title:@"Quét Field Offset" y:136 isOn:g_ScanFields action:@selector(toggleScanFields:)];
-    [self addSwitchRowTo:leftCard title:@"Quét Method RVA" y:168 isOn:g_ScanMethods action:@selector(toggleScanMethods:)];
+    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 2" y:38 isOn:g_ModFeature2 action:@selector(toggleMod2:)];
+    [self addSwitchRowTo:leftCard title:@"Mod Chức Năng 3" y:68 isOn:g_ModFeature3 action:@selector(toggleMod3:)];
+    [self addSwitchRowTo:leftCard title:@"Tự Động Quét" y:98 isOn:g_AutoScanEnabled action:@selector(toggleAutoScan:)];
+    [self addSwitchRowTo:leftCard title:@"Quét Field Offset" y:128 isOn:g_ScanFields action:@selector(toggleScanFields:)];
+    [self addSwitchRowTo:leftCard title:@"Quét Method RVA" y:158 isOn:g_ScanMethods action:@selector(toggleScanMethods:)];
 
-    UILabel *limitTitle = [[UILabel alloc] initWithFrame:CGRectMake(12, 202, 120, 18)];
+    UILabel *limitTitle = [[UILabel alloc] initWithFrame:CGRectMake(12, 190, 120, 18)];
     limitTitle.text = @"Giới hạn Class";
     limitTitle.textColor = [UIColor lightGrayColor];
     limitTitle.font = [UIFont systemFontOfSize:11];
     [leftCard addSubview:limitTitle];
 
-    g_LimitValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(halfW - 60, 202, 48, 18)];
+    g_LimitValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(halfW - 60, 190, 48, 18)];
     g_LimitValueLabel.text = [NSString stringWithFormat:@"%d", g_ScanClassLimit];
     g_LimitValueLabel.textColor = [UIColor systemBlueColor];
     g_LimitValueLabel.font = [UIFont boldSystemFontOfSize:11];
     g_LimitValueLabel.textAlignment = NSTextAlignmentRight;
     [leftCard addSubview:g_LimitValueLabel];
 
-    UISlider *limitSlider = [[UISlider alloc] initWithFrame:CGRectMake(12, 222, halfW - 24, 22)];
+    UISlider *limitSlider = [[UISlider alloc] initWithFrame:CGRectMake(12, 210, halfW - 24, 20)];
     limitSlider.minimumValue = 40.0f;
     limitSlider.maximumValue = 400.0f;
     limitSlider.value = (float)g_ScanClassLimit;
@@ -623,7 +643,6 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     [limitSlider addTarget:self action:@selector(limitChanged:) forControlEvents:UIControlEventValueChanged];
     [leftCard addSubview:limitSlider];
 
-    // Thẻ phải: Nhóm từ khóa + Kết quả Offset/RVA
     UIView *rightCard = [[UIView alloc] initWithFrame:CGRectMake(halfW + 10.0f, cardTop, halfW, cardH)];
     rightCard.backgroundColor = [UIColor colorWithRed:0.09f green:0.11f blue:0.14f alpha:1.0f];
     rightCard.layer.cornerRadius = 8.0f;
@@ -719,6 +738,7 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
     g_MainPanel.hidden = !g_MainPanel.hidden;
     if (!g_MainPanel.hidden) {
         [g_OverlayWin.rootViewController.view bringSubviewToFront:g_MainPanel];
+        [g_OverlayWin.rootViewController.view bringSubviewToFront:g_FabBtn];
         [self triggerScan];
     }
 }
@@ -776,7 +796,7 @@ static NSMutableArray<UIButton *> *g_ModeButtons = nil;
 // ==========================================
 %ctor {
     @autoreleasepool {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [[ModScannerMenu shared] setupMenu];
         });
     }
