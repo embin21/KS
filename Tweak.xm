@@ -9,9 +9,9 @@
 #import <sys/utsname.h>
 
 // ============================================================================
-// 1. CẤU HÌNH RVA & CÔNG TẮC AN TOÀN
+// 1. CẤU HÌNH RVA & BẬT HOOK RUNTIME
 // ============================================================================
-#define ENABLE_SAFE_HOOKS 0 // Đặt 1 khi muốn test hook runtime, 0 để test UI trước
+#define ENABLE_SAFE_HOOKS 1 // Đã bật hook theo RVA để kiểm tra runtime & Hits
 
 static uintptr_t g_base = 0;
 static int32_t g_baseImageIndex = -1;
@@ -35,8 +35,8 @@ static BOOL g_modNoSkillCD = NO;
 static volatile int32_t g_hitCount = 0;
 static int g_hookedTotal = 0;
 static int g_hookAttemptCount = 8;
-static NSString *g_runtimeReportStr = @"Chế độ an toàn (ENABLE_SAFE_HOOKS=0)";
-static NSString *g_rvaLogStr = @"RVA Log: Đang ở chế độ an toàn cho UI.";
+static NSString *g_runtimeReportStr = @"Đang chờ quét base & hook...";
+static NSString *g_rvaLogStr = @"RVA Log: Đang khởi tạo hook...";
 
 typedef void (*fn_void_self_t)(void *);
 typedef void (*fn_void_self_i32_t)(void *, int32_t);
@@ -166,7 +166,7 @@ static void RunAutoFindAndHook(void) {
     g_hookAttemptCount = 8;
     g_runtimeReportStr = [NSString stringWithFormat:@"UI Mode (Base: %@ 0x%lx)",
                           g_baseNameStr, (unsigned long)g_base];
-    g_rvaLogStr = @"ENABLE_SAFE_HOOKS = 0\nChưa gắn hook để kiểm tra UI ổn định.";
+    g_rvaLogStr = @"ENABLE_SAFE_HOOKS = 0\nChưa gắn hook.";
 #else
     if (g_base == 0) {
         g_base = DetectGameBase();
@@ -267,12 +267,12 @@ static UIImage *HomeTabPngIcon(void) {
     [roof closePath];
 
     UIBezierPath *wall = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(5.5, 11.5, 13, 9.5) cornerRadius:1.5];
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.22 green:0.84 blue:0.52 alpha:1.0].CGColor);
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.68 green:0.38 blue:0.98 alpha:1.0].CGColor);
     [roof fill];
     [wall fill];
 
     UIBezierPath *door = [UIBezierPath bezierPathWithRect:CGRectMake(10.2, 15.2, 3.6, 5.8)];
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.08 green:0.10 blue:0.14 alpha:1.0].CGColor);
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.06 green:0.04 blue:0.10 alpha:1.0].CGColor);
     [door fill];
 
     UIImage *pngImg = UIGraphicsGetImageFromCurrentImageContext();
@@ -281,7 +281,7 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 // ============================================================================
-// 3. GIAO DIỆN EMPTY MOD (KHÔNG DÙNG ẢNH CHO NÚT MENU, MENU ĐI THEO ICON)
+// 3. GIAO DIỆN EMPTY MOD (ĐEN PHỐI TÍM, NÚT M ĐEN CHỮ TRẮNG, CÓ NÚT X TẮT)
 // ============================================================================
 @interface EmptyModRootVC : UIViewController @end
 @implementation EmptyModRootVC
@@ -381,13 +381,18 @@ static UIImage *HomeTabPngIcon(void) {
     rootVC.view.backgroundColor = [UIColor clearColor];
     self.win.rootViewController = rootVC;
 
-    // Nút mở menu dạng tròn không dùng ảnh
+    UIColor *purpleAccent = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
+    UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
+    UIColor *blackPanelBg = [UIColor colorWithRed:0.05 green:0.04 blue:0.08 alpha:0.96];
+    UIColor *blackCardBg  = [UIColor colorWithRed:0.10 green:0.07 blue:0.16 alpha:0.75];
+
+    // Nút mở menu: nền đen, chữ trắng, viền tím
     self.menuBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     self.menuBtn.frame = CGRectMake(24, 68, 52, 52);
-    self.menuBtn.backgroundColor = [UIColor colorWithRed:0.82 green:0.12 blue:0.14 alpha:0.95];
+    self.menuBtn.backgroundColor = [UIColor colorWithRed:0.04 green:0.04 blue:0.05 alpha:0.96];
     self.menuBtn.layer.cornerRadius = 26.0;
     self.menuBtn.layer.borderWidth = 2.0;
-    self.menuBtn.layer.borderColor = [UIColor colorWithRed:0.99 green:0.78 blue:0.20 alpha:1.0].CGColor;
+    self.menuBtn.layer.borderColor = purpleAccent.CGColor;
     self.menuBtn.clipsToBounds = NO;
     [self.menuBtn setTitle:@"M" forState:UIControlStateNormal];
     [self.menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -398,36 +403,52 @@ static UIImage *HomeTabPngIcon(void) {
     [self.menuBtn addGestureRecognizer:pan];
     [rootVC.view addSubview:self.menuBtn];
 
+    // Khung panel chính tông đen phối tím
     CGFloat panelW = MIN(520.0, bounds.size.width - 96.0);
     CGFloat panelH = MIN(272.0, bounds.size.height - 24.0);
     self.panel = [[UIView alloc] initWithFrame:CGRectMake(84, 34, panelW, panelH)];
-    self.panel.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.11 alpha:0.96];
+    self.panel.backgroundColor = blackPanelBg;
     self.panel.layer.cornerRadius = 12.0;
-    self.panel.layer.borderWidth = 1.2;
-    self.panel.layer.borderColor = [UIColor colorWithWhite:0.25 alpha:1.0].CGColor;
+    self.panel.layer.borderWidth = 1.4;
+    self.panel.layer.borderColor = purpleAccent.CGColor;
     self.panel.hidden = YES;
     [rootVC.view addSubview:self.panel];
 
     self.panelOffsetFromIcon = CGPointMake(self.panel.frame.origin.x - self.menuBtn.frame.origin.x,
                                            self.panel.frame.origin.y - self.menuBtn.frame.origin.y);
 
-    UILabel *leftTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, 115, 22)];
+    // Header: Trái "Empty Mod", Giữa "TÊN GAME", Phải nút "Re-Hook" & nút "X" tắt menu
+    UILabel *leftTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, 110, 22)];
     leftTitleLbl.text = @"Empty Mod";
-    leftTitleLbl.textColor = [UIColor systemCyanColor];
+    leftTitleLbl.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
     leftTitleLbl.font = [UIFont boldSystemFontOfSize:14];
     [self.panel addSubview:leftTitleLbl];
 
-    UILabel *centerGameLbl = [[UILabel alloc] initWithFrame:CGRectMake((panelW - 220.0) / 2.0, 8, 220.0, 22)];
+    UILabel *centerGameLbl = [[UILabel alloc] initWithFrame:CGRectMake((panelW - 210.0) / 2.0, 8, 210.0, 22)];
     centerGameLbl.text = CurrentGameTitle();
     centerGameLbl.textColor = [UIColor whiteColor];
     centerGameLbl.font = [UIFont boldSystemFontOfSize:14];
     centerGameLbl.textAlignment = NSTextAlignmentCenter;
     [self.panel addSubview:centerGameLbl];
 
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.frame = CGRectMake(panelW - 34, 8, 24, 22);
+    closeBtn.backgroundColor = [UIColor colorWithRed:0.22 green:0.08 blue:0.34 alpha:0.95];
+    closeBtn.layer.cornerRadius = 6.0;
+    closeBtn.layer.borderWidth = 1.0;
+    closeBtn.layer.borderColor = purpleAccent.CGColor;
+    [closeBtn setTitle:@"X" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    [closeBtn addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
+    [self.panel addSubview:closeBtn];
+
     UIButton *rehookBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    rehookBtn.frame = CGRectMake(panelW - 86, 8, 74, 22);
-    rehookBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.42 blue:0.30 alpha:0.9];
+    rehookBtn.frame = CGRectMake(panelW - 114, 8, 74, 22);
+    rehookBtn.backgroundColor = purpleDeep;
     rehookBtn.layer.cornerRadius = 6.0;
+    rehookBtn.layer.borderWidth = 1.0;
+    rehookBtn.layer.borderColor = purpleAccent.CGColor;
     [rehookBtn setTitle:@"Re-Hook" forState:UIControlStateNormal];
     [rehookBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     rehookBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
@@ -435,29 +456,32 @@ static UIImage *HomeTabPngIcon(void) {
     [self.panel addSubview:rehookBtn];
 
     UIView *dividerTop = [[UIView alloc] initWithFrame:CGRectMake(10, 34, panelW - 20, 1)];
-    dividerTop.backgroundColor = [UIColor colorWithWhite:0.2 alpha:1.0];
+    dividerTop.backgroundColor = [UIColor colorWithRed:0.45 green:0.22 blue:0.75 alpha:0.55];
     [self.panel addSubview:dividerTop];
 
     CGFloat bodyY = 42.0;
     CGFloat bodyH = panelH - bodyY - 10.0;
 
+    // CỘT TRÁI: Tab icon PNG ngôi nhà & Tab MOD
     CGFloat leftW = 78.0;
     UIView *leftCol = [[UIView alloc] initWithFrame:CGRectMake(10, bodyY, leftW, bodyH)];
-    leftCol.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.03];
+    leftCol.backgroundColor = blackCardBg;
     leftCol.layer.cornerRadius = 8.0;
     [self.panel addSubview:leftCol];
 
     self.homeTabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     self.homeTabBtn.frame = CGRectMake(7, 10, leftW - 14, 42);
-    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.35 blue:0.55 alpha:0.9];
+    self.homeTabBtn.backgroundColor = purpleDeep;
     self.homeTabBtn.layer.cornerRadius = 8.0;
+    self.homeTabBtn.layer.borderWidth = 1.0;
+    self.homeTabBtn.layer.borderColor = purpleAccent.CGColor;
     [self.homeTabBtn setImage:HomeTabPngIcon() forState:UIControlStateNormal];
     [self.homeTabBtn addTarget:self action:@selector(showHomeTab) forControlEvents:UIControlEventTouchUpInside];
     [leftCol addSubview:self.homeTabBtn];
 
     self.modTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     self.modTabBtn.frame = CGRectMake(7, 62, leftW - 14, 42);
-    self.modTabBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    self.modTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
     self.modTabBtn.layer.cornerRadius = 8.0;
     [self.modTabBtn setTitle:@"MOD" forState:UIControlStateNormal];
     [self.modTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -468,20 +492,21 @@ static UIImage *HomeTabPngIcon(void) {
     CGFloat contentX = 10 + leftW + 8.0;
     CGFloat contentW = panelW - contentX - 10.0;
 
+    // --- TRANG NGÔI NHÀ ---
     self.homeInfoColumn = [[UIView alloc] initWithFrame:CGRectMake(contentX, bodyY, contentW, bodyH)];
-    self.homeInfoColumn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    self.homeInfoColumn.backgroundColor = blackCardBg;
     self.homeInfoColumn.layer.cornerRadius = 8.0;
     [self.panel addSubview:self.homeInfoColumn];
 
     UILabel *infoTitle = [[UILabel alloc] initWithFrame:CGRectMake(10, 8, contentW - 20, 18)];
     infoTitle.text = @"THÔNG TIN BUNDLE • THIẾT BỊ • PHIÊN BẢN";
-    infoTitle.textColor = [UIColor systemTealColor];
+    infoTitle.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
     infoTitle.font = [UIFont boldSystemFontOfSize:11];
     [self.homeInfoColumn addSubview:infoTitle];
 
     self.homeStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 30, contentW - 20, bodyH - 38)];
     self.homeStatusLabel.numberOfLines = 0;
-    self.homeStatusLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    self.homeStatusLabel.textColor = [UIColor colorWithWhite:0.93 alpha:1.0];
     self.homeStatusLabel.font = [UIFont systemFontOfSize:11];
     self.homeStatusLabel.text = [NSString stringWithFormat:
                                  @"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %@",
@@ -491,37 +516,38 @@ static UIImage *HomeTabPngIcon(void) {
                                  g_runtimeReportStr];
     [self.homeInfoColumn addSubview:self.homeStatusLabel];
 
+    // --- TRANG CHỨC NĂNG MOD: Cột giữa công tắc, cột ngoài RVA LOG ---
     CGFloat halfGap = 8.0;
     CGFloat modColW = (contentW - halfGap) * 0.54;
     CGFloat logColW = contentW - halfGap - modColW;
 
     self.modControlsColumn = [[UIView alloc] initWithFrame:CGRectMake(contentX, bodyY, modColW, bodyH)];
-    self.modControlsColumn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    self.modControlsColumn.backgroundColor = blackCardBg;
     self.modControlsColumn.layer.cornerRadius = 8.0;
     self.modControlsColumn.hidden = YES;
     [self.panel addSubview:self.modControlsColumn];
 
     self.modRvaLogColumn = [[UIView alloc] initWithFrame:CGRectMake(contentX + modColW + halfGap, bodyY, logColW, bodyH)];
-    self.modRvaLogColumn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.03];
+    self.modRvaLogColumn.backgroundColor = blackCardBg;
     self.modRvaLogColumn.layer.cornerRadius = 8.0;
     self.modRvaLogColumn.hidden = YES;
     [self.panel addSubview:self.modRvaLogColumn];
 
-    [self addModRowInColumn:self.modControlsColumn title:@"Speed"       y:8   tag:101];
-    [self addModRowInColumn:self.modControlsColumn title:@"Buff Dame"   y:44  tag:102];
-    [self addModRowInColumn:self.modControlsColumn title:@"GodMod"      y:80  tag:103];
-    [self addModRowInColumn:self.modControlsColumn title:@"Mana"        y:116 tag:104];
-    [self addModRowInColumn:self.modControlsColumn title:@"No Skill CD" y:152 tag:105];
+    [self addModRowInColumn:self.modControlsColumn title:@"Speed"       y:8   tag:101 accent:purpleAccent];
+    [self addModRowInColumn:self.modControlsColumn title:@"Buff Dame"   y:44  tag:102 accent:purpleAccent];
+    [self addModRowInColumn:self.modControlsColumn title:@"GodMod"      y:80  tag:103 accent:purpleAccent];
+    [self addModRowInColumn:self.modControlsColumn title:@"Mana"        y:116 tag:104 accent:purpleAccent];
+    [self addModRowInColumn:self.modControlsColumn title:@"No Skill CD" y:152 tag:105 accent:purpleAccent];
 
     UILabel *logTitle = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, logColW - 16, 16)];
     logTitle.text = @"RVA LOG";
-    logTitle.textColor = [UIColor systemYellowColor];
+    logTitle.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0];
     logTitle.font = [UIFont boldSystemFontOfSize:10.5];
     [self.modRvaLogColumn addSubview:logTitle];
 
     self.rvaLogLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 22, logColW - 16, bodyH - 28)];
     self.rvaLogLabel.numberOfLines = 0;
-    self.rvaLogLabel.textColor = [UIColor colorWithRed:0.75 green:0.95 blue:0.82 alpha:1.0];
+    self.rvaLogLabel.textColor = [UIColor colorWithRed:0.86 green:0.78 blue:1.0 alpha:1.0];
     self.rvaLogLabel.font = [UIFont monospacedSystemFontOfSize:9 weight:UIFontWeightRegular];
     self.rvaLogLabel.text = g_rvaLogStr;
     [self.modRvaLogColumn addSubview:self.rvaLogLabel];
@@ -543,7 +569,7 @@ static UIImage *HomeTabPngIcon(void) {
     }];
 }
 
-- (void)addModRowInColumn:(UIView *)col title:(NSString *)title y:(CGFloat)y tag:(NSInteger)tag {
+- (void)addModRowInColumn:(UIView *)col title:(NSString *)title y:(CGFloat)y tag:(NSInteger)tag accent:(UIColor *)accent {
     CGFloat w = col.frame.size.width;
     UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(8, y, w - 62, 26)];
     lbl.text = title;
@@ -554,6 +580,7 @@ static UIImage *HomeTabPngIcon(void) {
     UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
     sw.center = CGPointMake(w - 28, y + 13);
     sw.tag = tag;
+    sw.onTintColor = accent;
     sw.transform = CGAffineTransformMakeScale(0.68, 0.68);
     [sw addTarget:self action:@selector(onSwitchChanged:) forControlEvents:UIControlEventValueChanged];
     [col addSubview:sw];
@@ -567,6 +594,10 @@ static UIImage *HomeTabPngIcon(void) {
     }
 }
 
+- (void)closePanel {
+    self.panel.hidden = YES;
+}
+
 - (void)handlePanMenu:(UIPanGestureRecognizer *)pan {
     CGPoint delta = [pan translationInView:self.win];
     self.menuBtn.center = CGPointMake(self.menuBtn.center.x + delta.x, self.menuBtn.center.y + delta.y);
@@ -575,19 +606,29 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 - (void)showHomeTab {
+    UIColor *purpleAccent = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
+    UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.homeInfoColumn.hidden = NO;
     self.modControlsColumn.hidden = YES;
     self.modRvaLogColumn.hidden = YES;
-    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.35 blue:0.55 alpha:0.9];
-    self.modTabBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    self.homeTabBtn.backgroundColor = purpleDeep;
+    self.homeTabBtn.layer.borderWidth = 1.0;
+    self.homeTabBtn.layer.borderColor = purpleAccent.CGColor;
+    self.modTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
+    self.modTabBtn.layer.borderWidth = 0.0;
 }
 
 - (void)showModTab {
+    UIColor *purpleAccent = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
+    UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.homeInfoColumn.hidden = YES;
     self.modControlsColumn.hidden = NO;
     self.modRvaLogColumn.hidden = NO;
-    self.modTabBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.35 blue:0.55 alpha:0.9];
-    self.homeTabBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    self.modTabBtn.backgroundColor = purpleDeep;
+    self.modTabBtn.layer.borderWidth = 1.0;
+    self.modTabBtn.layer.borderColor = purpleAccent.CGColor;
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
+    self.homeTabBtn.layer.borderWidth = 0.0;
     self.rvaLogLabel.text = [NSString stringWithFormat:@"%@\nHits: %d", g_rvaLogStr, g_hitCount];
 }
 
