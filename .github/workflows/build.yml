@@ -1,0 +1,54 @@
+
+name: Build KS Tweak Ubuntu
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make git curl wget unzip xz-utils libssl-dev libxml2-dev libbz2-dev liblzma-dev fakeroot dpkg
+
+      - name: Setup Theos (Official Script)
+        run: |
+          export THEOS=$GITHUB_WORKSPACE/theos
+          export CI=1
+          
+          # Tải script cài đặt chính thức và sửa lỗi gói libxml2 trên Ubuntu 22.04
+          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o install-theos.sh
+          sed -i 's/apt install -y build-essential/apt install -y build-essential libxml2-dev/g' install-theos.sh
+          
+          # Chạy script
+          bash install-theos.sh
+          
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          echo "$THEOS/bin" >> $GITHUB_PATH
+
+      - name: Build Tweak
+        run: |
+          make clean
+          make package DEBUG=0 FINALPACKAGE=1
+
+      - name: Extract and Upload Artifacts
+        run: |
+          mkdir -p extracted
+          dpkg-deb -x packages/*.deb extracted/ || true
+          
+          find extracted -name "*.dylib" -exec cp {} . \;
+          
+          echo "=== KẾT QUẢ BUILD ==="
+          ls -la *.dylib
+          ls -la packages/*.deb
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kuboom-Tweak-Outputs
+          path: |
+            packages/*.deb
+            *.dylib
