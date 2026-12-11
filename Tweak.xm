@@ -53,7 +53,7 @@ static volatile int32_t g_hitCount = 0;
 static int g_hookedTotal = 0;
 static int g_hookAttemptCount = 8;
 static char g_runtimeReport[256] = "Auto-Find: Chờ quét runtime...";
-static char g_rvaLogBuffer[512] = "RVA Log: Chưa có dữ liệu hook.";
+static char g_rvaLogBuffer[768] = "RVA Log: Chưa có dữ liệu hook.";
 
 typedef void (*fn_void_self_t)(void *);
 typedef void (*fn_void_self_i32_t)(void *, int32_t);
@@ -197,7 +197,7 @@ static uintptr_t DetectGameBase(void) {
 
     const char *chosenName = _dyld_get_image_name((uint32_t)chosenIdx);
     const char *slash = chosenName ? strrchr(chosenName, '/') : NULL;
-    snprintf(g_baseName, sizeof(g_baseName), "%s", slash ? slash + 1 : "MainBinary");
+    snprintf(g_baseName, sizeof(g_baseName), "%s", slash ? (slash + 1) : "MainBinary");
     g_baseImageIndex = chosenIdx;
 
     uintptr_t base = ComputeEffectiveBase((uint32_t)chosenIdx);
@@ -205,7 +205,7 @@ static uintptr_t DetectGameBase(void) {
         chosenIdx = 0;
         chosenName = _dyld_get_image_name(0);
         slash = chosenName ? strrchr(chosenName, '/') : NULL;
-        snprintf(g_baseName, sizeof(g_baseName), "%s", slash ? slash + 1 : "MainBinary");
+        snprintf(g_baseName, sizeof(g_baseName), "%s", slash ? (slash + 1) : "MainBinary");
         g_baseImageIndex = 0;
         base = ComputeEffectiveBase(0);
     }
@@ -260,7 +260,8 @@ static void RunAutoFindAndHook(void) {
     }
 
     g_hookedTotal = hookedNow;
-    snprintf(g_rvaLogBuffer, sizeof(g_rvaLogBuffer), "%s", [logBuilder UTF8String]);
+    const char *cLog = [logBuilder UTF8String];
+    strlcpy(g_rvaLogBuffer, cLog ? cLog : "", sizeof(g_rvaLogBuffer));
     snprintf(g_runtimeReport, sizeof(g_runtimeReport),
              "Base: %s (0x%lx) | Hook OK: %d/%d",
              g_baseName, (unsigned long)g_base, g_hookedTotal, g_hookAttemptCount);
