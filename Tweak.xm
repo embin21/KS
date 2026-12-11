@@ -3,15 +3,17 @@
 #import <substrate.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
+#import <mach/mach.h>
 #import <string.h>
 #import <stdint.h>
 #import <stdbool.h>
 #import <sys/utsname.h>
 
 // ============================================================================
-// 1. RVA & FIELD OFFSET TỪ DUMP (CHAR / QUÁI / MONSTERDARTOBJ / SKILL)
+// 1. CẤU HÌNH RVA & FIELD OFFSET (CHAR / QUÁI / MONSTERDARTOBJ / SKILL)
 // ============================================================================
 #define ENABLE_SAFE_HOOKS 1
+#define EXPECTED_TEXT_SIZE 0x3DF4000ULL
 
 // --- Nhân vật (Char) ---
 #define RVA_CHAR_SET_HP             0x168DCA4
@@ -31,7 +33,7 @@
 #define OFF_CHAR_MP                 0x7C
 #define OFF_CHAR_MAX_MP             0x80
 
-// --- Quái ---
+// --- Quái (MonsterGame kế thừa ảo doInjure từ mObj) ---
 #define RVA_MOB_GET_HP              0x1741FB0
 #define RVA_MOB_GET_MAX_HP          0x1741FB8
 #define RVA_MOB_SET_INJURE          0x173F84C
@@ -50,7 +52,7 @@
 #define OFF_MOB_DAMAGE_THEN_DIE     0x178
 #define OFF_MOB_ID_SKILL_ATK        0x188
 
-// --- Monsterdartobj ---
+// --- MonsterDartObj ---
 #define RVA_DART_ADD_1              0x160B104
 #define RVA_DART_ADD_2              0x160B5E8
 #define RVA_DART_CTOR               0x160B2DC
@@ -79,9 +81,10 @@
 #define OFF_SKILL_MANA_USE          0x40
 
 // ============================================================================
-// 2. TRẠNG THÁI MOD & BIẾN RUNTIME
+// 2. TRẠNG THÁI MOD & TIỆN ÍCH KIỂM TRA VÙNG NHỚ
 // ============================================================================
 static uintptr_t g_base = 0;
+static uint64_t g_textSize = 0;
 static int32_t g_baseImageIndex = -1;
 static NSString *g_baseNameStr = @"Chưa quét base";
 
@@ -118,31 +121,52 @@ static inline bool SafeReadI32(void *obj, uintptr_t offset, int32_t *outVal) {
     return true;
 }
 
+static bool IsAddressExecutable(uintptr_t addr, vm_prot_t *outProt) {
+    vm_address_t regionAddr = (vm_address_t)addr;
+    vm_size_t regionSize = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t infoCount = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t objectName = MACH_PORT_NULL;
+
+    kern_return_t kr = vm_region_64(mach_task_self(),
+                                    &regionAddr,
+                                    &regionSize,
+                                    VM_REGION_BASIC_INFO_64,
+                                    (vm_region_info_t)&info,
+                                    &infoCount,
+                                    &objectName);
+    if (kr != KERN_SUCCESS) return false;
+    if (outProt) *outProt = info.protection;
+    return (addr >= regionAddr) && (addr < (regionAddr + regionSize)) && ((info.protection & VM_PROT_EXECUTE) != 0);
+}
+
 #if ENABLE_SAFE_HOOKS
 typedef void (*fn_void_p_t)(void *);
 typedef void (*fn_void_p_i32_t)(void *, int32_t);
+typedef void (*fn_void_inj_args_t)(void *, int32_t, int32_t, bool, int32_t, bool, bool);
 typedef int32_t (*fn_i32_p_t)(void *);
 typedef bool (*fn_bool_p_t)(void *);
 
-static fn_void_p_i32_t orig_char_setHP = NULL;
-static fn_i32_p_t      orig_char_getHP = NULL;
-static fn_i32_p_t      orig_char_getMaxHP = NULL;
-static fn_void_p_t     orig_char_doInjure0 = NULL;
-static fn_void_p_t     orig_char_setInjure = NULL;
-static fn_void_p_i32_t orig_char_setMP = NULL;
+static fn_void_p_i32_t    orig_char_setHP = NULL;
+static fn_i32_p_t         orig_char_getHP = NULL;
+static fn_i32_p_t         orig_char_getMaxHP = NULL;
+static fn_void_inj_args_t orig_char_doInjureArgs = NULL;
+static fn_void_p_t        orig_char_doInjure0 = NULL;
+static fn_void_p_t        orig_char_setInjure = NULL;
+static fn_void_p_i32_t    orig_char_setMP = NULL;
 
-static fn_i32_p_t      orig_mob_getHP = NULL;
-static fn_i32_p_t      orig_mob_getMaxHP = NULL;
-static fn_void_p_t     orig_mob_updateDamage = NULL;
-static fn_void_p_t     orig_mob_updateMonsterAttack = NULL;
+static fn_i32_p_t         orig_mob_getHP = NULL;
+static fn_i32_p_t         orig_mob_getMaxHP = NULL;
+static fn_void_p_t        orig_mob_updateDamage = NULL;
+static fn_void_p_t        orig_mob_updateMonsterAttack = NULL;
 
-static fn_void_p_t     orig_dart_add1 = NULL;
-static fn_void_p_t     orig_dart_add2 = NULL;
+static fn_void_p_t        orig_dart_add1 = NULL;
+static fn_void_p_t        orig_dart_add2 = NULL;
 
-static fn_bool_p_t     orig_skill_isCooldown = NULL;
-static fn_bool_p_t     orig_skill_isCooldownTemp = NULL;
-static fn_void_p_t     orig_skill_updateAutoSkill = NULL;
-static fn_void_p_t     orig_skill_fixUpdateCharSkill = NULL;
+static fn_bool_p_t        orig_skill_isCooldown = NULL;
+static fn_bool_p_t        orig_skill_isCooldownTemp = NULL;
+static fn_void_p_t        orig_skill_updateAutoSkill = NULL;
+static fn_void_p_t        orig_skill_fixUpdateCharSkill = NULL;
 
 static void hook_char_setHP(void *self, int32_t hp0) {
     __sync_fetch_and_add(&g_hitCount, 1);
@@ -174,6 +198,23 @@ static int32_t hook_char_getHP(void *self) {
 static int32_t hook_char_getMaxHP(void *self) {
     __sync_fetch_and_add(&g_hitCount, 1);
     return orig_char_getMaxHP ? orig_char_getMaxHP(self) : 100;
+}
+
+static void hook_char_doInjureArgs(void *self, int32_t hpShow, int32_t mpShow, bool isBoss, int32_t idBoss, bool isShow, bool isDontTruHP) {
+    __sync_fetch_and_add(&g_hitCount, 1);
+    if (g_modGodMod) {
+        int32_t maxHp = 0;
+        if (SafeReadI32(self, OFF_CHAR_MAX_HP, &maxHp) && maxHp > 0 && maxHp < 50000000) {
+            SafeWriteI32(self, OFF_CHAR_HP_PRIV, maxHp);
+            SafeWriteI32(self, OFF_CHAR_HP_SHOW, maxHp);
+            SafeWriteI32(self, OFF_CHAR_HP_NEW, maxHp);
+        }
+        isDontTruHP = true;
+        hpShow = 0;
+    }
+    if (orig_char_doInjureArgs) {
+        orig_char_doInjureArgs(self, hpShow, mpShow, isBoss, idBoss, isShow, isDontTruHP);
+    }
 }
 
 static void hook_char_doInjure0(void *self) {
@@ -328,6 +369,7 @@ static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
     if (!header) return 0;
 
     uint64_t textVmAddr = 0;
+    uint64_t textVmSize = 0;
     const uint8_t *cmdPtr = (const uint8_t *)(header + 1);
     for (uint32_t i = 0; i < header->ncmds; i++) {
         const struct load_command *lc = (const struct load_command *)cmdPtr;
@@ -335,12 +377,14 @@ static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
             const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
             if (strncmp(seg->segname, "__TEXT", 6) == 0) {
                 textVmAddr = seg->vmaddr;
+                textVmSize = seg->vmsize;
                 break;
             }
         }
         cmdPtr += lc->cmdsize;
     }
 
+    g_textSize = textVmSize;
     if (textVmAddr != 0) {
         return (uintptr_t)((intptr_t)textVmAddr + slide);
     }
@@ -369,7 +413,7 @@ static void RunAutoFindAndHook(void) {
 #if !ENABLE_SAFE_HOOKS
     if (g_base == 0) g_base = DetectGameBase();
     g_hookedTotal = 0;
-    g_hookAttemptCount = 16;
+    g_hookAttemptCount = 17;
     g_runtimeReportStr = [NSString stringWithFormat:@"UI Mode (Base: %@ 0x%lx)",
                           g_baseNameStr, (unsigned long)g_base];
     g_rvaLogStr = @"ENABLE_SAFE_HOOKS = 0\nChưa gắn hook.";
@@ -387,6 +431,7 @@ static void RunAutoFindAndHook(void) {
         { @"cSetHP",   RVA_CHAR_SET_HP,           (void *)hook_char_setHP,               (void **)&orig_char_setHP,               NO },
         { @"cGetHP",   RVA_CHAR_GET_HP,           (void *)hook_char_getHP,               (void **)&orig_char_getHP,               NO },
         { @"cMaxHP",   RVA_CHAR_GET_MAX_HP,       (void *)hook_char_getMaxHP,            (void **)&orig_char_getMaxHP,            NO },
+        { @"cInjArgs", RVA_CHAR_DO_INJURE_ARGS,   (void *)hook_char_doInjureArgs,        (void **)&orig_char_doInjureArgs,        NO },
         { @"cInj0",    RVA_CHAR_DO_INJURE_0,      (void *)hook_char_doInjure0,           (void **)&orig_char_doInjure0,           NO },
         { @"cSetInj",  RVA_CHAR_SET_INJURE,       (void *)hook_char_setInjure,           (void **)&orig_char_setInjure,           NO },
         { @"cSetMP",   RVA_CHAR_SET_MP,           (void *)hook_char_setMP,               (void **)&orig_char_setMP,               NO },
@@ -407,22 +452,37 @@ static void RunAutoFindAndHook(void) {
     int hookedNow = 0;
 
     NSMutableString *logBuilder = [NSMutableString string];
-    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n",
-     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base];
+    uint64_t effectiveTextSize = (g_textSize > 0) ? g_textSize : EXPECTED_TEXT_SIZE;
+    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n__TEXT Sz: 0x%llx | Note: mObj->MonsterGame\n",
+     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base, (unsigned long long)effectiveTextSize];
 
     for (size_t i = 0; i < count; i++) {
         uintptr_t targetAddr = g_base + targets[i].rva;
-        if (*targets[i].origFn == NULL && targets[i].rva != 0) {
+        BOOL inRange = ((uint64_t)targets[i].rva < effectiveTextSize);
+        vm_prot_t prot = 0;
+        BOOL execOk = inRange && IsAddressExecutable(targetAddr, &prot);
+
+        if (execOk && *targets[i].origFn == NULL && targets[i].rva != 0) {
             MSHookFunction((void *)targetAddr, targets[i].hookFn, targets[i].origFn);
         }
         if (*targets[i].origFn != NULL) {
             targets[i].ok = YES;
             hookedNow++;
         }
+
+        NSString *statusText = @"FAIL/0";
+        if (targets[i].ok) {
+            statusText = @"OK";
+        } else if (!inRange) {
+            statusText = @"OUT_RANGE";
+        } else if (!execOk) {
+            statusText = @"NO_EXEC";
+        }
+
         [logBuilder appendFormat:@"• %@ (0x%lx): %@\n",
          targets[i].label,
          (unsigned long)targets[i].rva,
-         targets[i].ok ? @"OK" : @"FAIL/0"];
+         statusText];
     }
 
     g_hookedTotal = hookedNow;
@@ -616,8 +676,8 @@ static UIImage *HomeTabPngIcon(void) {
     [self.menuBtn addGestureRecognizer:pan];
     [rootVC.view addSubview:self.menuBtn];
 
-    CGFloat panelW = MIN(540.0, bounds.size.width - 96.0);
-    CGFloat panelH = MIN(280.0, bounds.size.height - 24.0);
+    CGFloat panelW = MIN(550.0, bounds.size.width - 96.0);
+    CGFloat panelH = MIN(284.0, bounds.size.height - 24.0);
     self.panel = [[UIView alloc] initWithFrame:CGRectMake(84, 34, panelW, panelH)];
     self.panel.backgroundColor = blackPanelBg;
     self.panel.layer.cornerRadius = 12.0;
@@ -726,7 +786,7 @@ static UIImage *HomeTabPngIcon(void) {
     [self.homeInfoColumn addSubview:self.homeStatusLabel];
 
     CGFloat halfGap = 8.0;
-    CGFloat modColW = (contentW - halfGap) * 0.48;
+    CGFloat modColW = (contentW - halfGap) * 0.44;
     CGFloat logColW = contentW - halfGap - modColW;
 
     self.modControlsColumn = [[UIView alloc] initWithFrame:CGRectMake(contentX, bodyY, modColW, bodyH)];
@@ -756,7 +816,7 @@ static UIImage *HomeTabPngIcon(void) {
     self.rvaLogLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 22, logColW - 16, bodyH - 28)];
     self.rvaLogLabel.numberOfLines = 0;
     self.rvaLogLabel.textColor = [UIColor colorWithRed:0.86 green:0.78 blue:1.0 alpha:1.0];
-    self.rvaLogLabel.font = [UIFont monospacedSystemFontOfSize:8.5 weight:UIFontWeightRegular];
+    self.rvaLogLabel.font = [UIFont monospacedSystemFontOfSize:8.0 weight:UIFontWeightRegular];
     self.rvaLogLabel.text = g_rvaLogStr;
     [self.modRvaLogColumn addSubview:self.rvaLogLabel];
 
@@ -779,17 +839,17 @@ static UIImage *HomeTabPngIcon(void) {
 
 - (void)addModRowInColumn:(UIView *)col title:(NSString *)title y:(CGFloat)y tag:(NSInteger)tag accent:(UIColor *)accent {
     CGFloat w = col.frame.size.width;
-    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(8, y, w - 60, 26)];
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(8, y, w - 58, 26)];
     lbl.text = title;
     lbl.textColor = [UIColor whiteColor];
-    lbl.font = [UIFont boldSystemFontOfSize:11];
+    lbl.font = [UIFont boldSystemFontOfSize:10.5];
     [col addSubview:lbl];
 
     UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
-    sw.center = CGPointMake(w - 26, y + 13);
+    sw.center = CGPointMake(w - 25, y + 13);
     sw.tag = tag;
     sw.onTintColor = accent;
-    sw.transform = CGAffineTransformMakeScale(0.68, 0.68);
+    sw.transform = CGAffineTransformMakeScale(0.66, 0.66);
     [sw addTarget:self action:@selector(onSwitchChanged:) forControlEvents:UIControlEventValueChanged];
     [col addSubview:sw];
 }
