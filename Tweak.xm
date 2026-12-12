@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <substrate.h>
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <mach/mach.h>
@@ -85,7 +85,72 @@ static uintptr_t g_offSkillTimeTemp  UNUSED_OFF = 0x30;
 static uintptr_t g_offSkillManaUse   UNUSED_OFF = 0x40;
 
 // ============================================================================
-// 2. TRẠNG THÁI MOD & AUTO-SCAN SIGNATURE / OFFSET
+// 2. DYNAMIC HOOK ENGINE RESOLVER (MSHookFunction / DobbyHook / Substrate)
+// ============================================================================
+typedef void (*fn_ms_hook_t)(void *symbol, void *replace, void **result);
+typedef int  (*fn_dobby_hook_t)(void *address, void *replace_call, void **origin_call);
+
+typedef enum {
+    HOOK_BACKEND_NONE = 0,
+    HOOK_BACKEND_MSHOOK = 1,
+    HOOK_BACKEND_DOBBY = 2
+} HookBackendKind;
+
+static HookBackendKind g_hookBackend = HOOK_BACKEND_NONE;
+static NSString *g_hookSymName = @"none";
+static fn_ms_hook_t g_fnMSHook = NULL;
+static fn_dobby_hook_t g_fnDobbyHook = NULL;
+
+static void ResolveHookBackend(void) {
+    if (g_hookBackend != HOOK_BACKEND_NONE) return;
+
+    void *symMS = dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (symMS) {
+        g_fnMSHook = (fn_ms_hook_t)symMS;
+        g_hookBackend = HOOK_BACKEND_MSHOOK;
+        g_hookSymName = @"MSHookFunction";
+        return;
+    }
+
+    void *symSub = dlsym(RTLD_DEFAULT, "SubstrateHookFunction");
+    if (symSub) {
+        g_fnMSHook = (fn_ms_hook_t)symSub;
+        g_hookBackend = HOOK_BACKEND_MSHOOK;
+        g_hookSymName = @"SubstrateHookFunction";
+        return;
+    }
+
+    void *symDobby = dlsym(RTLD_DEFAULT, "DobbyHook");
+    if (symDobby) {
+        g_fnDobbyHook = (fn_dobby_hook_t)symDobby;
+        g_hookBackend = HOOK_BACKEND_DOBBY;
+        g_hookSymName = @"DobbyHook";
+        return;
+    }
+
+    g_hookBackend = HOOK_BACKEND_NONE;
+    g_hookSymName = @"dlsym=NULL";
+}
+
+static bool InvokeHookFunction(void *target, void *replaceFn, void **origFn) {
+    if (!target || !replaceFn) return false;
+    ResolveHookBackend();
+
+    if (g_hookBackend == HOOK_BACKEND_MSHOOK && g_fnMSHook) {
+        g_fnMSHook(target, replaceFn, origFn);
+        return (origFn && *origFn != NULL);
+    }
+
+    if (g_hookBackend == HOOK_BACKEND_DOBBY && g_fnDobbyHook) {
+        int ret = g_fnDobbyHook(target, replaceFn, origFn);
+        return (ret == 0 && origFn && *origFn != NULL);
+    }
+
+    return false;
+}
+
+// ============================================================================
+// 3. TRẠNG THÁI MOD & AUTO-SCAN SIGNATURE / OFFSET
 // ============================================================================
 static uintptr_t g_base = 0;
 static uint64_t g_textSize = 0;
@@ -121,7 +186,6 @@ typedef struct {
     BOOL hookedOk;
 } AutoRvaSlot;
 
-// Hàm mẫu nội bộ để kiểm tra hook engine trên thiết bị
 __attribute__((noinline))
 static int32_t ProbeTargetFn(int32_t x) {
     return x + 1;
@@ -139,17 +203,18 @@ static int32_t hook_probe_fn(int32_t x) {
 
 static void ProbeHookEngine(void) {
 #if ENABLE_SAFE_HOOKS
+    ResolveHookBackend();
     if (orig_probe_fn == NULL) {
-        MSHookFunction((void *)ProbeTargetFn, (void *)hook_probe_fn, (void **)&orig_probe_fn);
+        InvokeHookFunction((void *)ProbeTargetFn, (void *)hook_probe_fn, (void **)&orig_probe_fn);
     }
     int32_t beforeHits = g_probeHits;
     int32_t res = ProbeTargetFn(5);
     if (orig_probe_fn != NULL && g_probeHits > beforeHits) {
-        g_probeStatusStr = [NSString stringWithFormat:@"HookEngine: OK (res=%d)", res];
+        g_probeStatusStr = [NSString stringWithFormat:@"%@: OK (res=%d)", g_hookSymName, res];
     } else if (orig_probe_fn != NULL) {
-        g_probeStatusStr = @"HookEngine: ORIG_SET/NO_HIT";
+        g_probeStatusStr = [NSString stringWithFormat:@"%@: ORIG_SET/NO_HIT", g_hookSymName];
     } else {
-        g_probeStatusStr = @"HookEngine: MSHook=NULL";
+        g_probeStatusStr = [NSString stringWithFormat:@"%@: FAIL/NULL", g_hookSymName];
     }
 #else
     g_probeStatusStr = @"HookEngine: DISABLED";
@@ -644,7 +709,7 @@ static void RunAutoUpdateAndHook(void) {
         NSString *protStr = hasRegion ? FormatProtString(prot) : @"err";
 
         if (inRange && *slots[i].origFn == NULL && slots[i].resolvedRva != 0) {
-            MSHookFunction((void *)targetAddr, slots[i].hookFn, slots[i].origFn);
+            InvokeHookFunction((void *)targetAddr, slots[i].hookFn, slots[i].origFn);
         }
         if (*slots[i].origFn != NULL) {
             slots[i].hookedOk = YES;
@@ -671,7 +736,7 @@ static void RunAutoUpdateAndHook(void) {
 }
 
 // ============================================================================
-// 3. THÔNG TIN THIẾT BỊ, BUNDLE & PHIÊN BẢN GAME
+// 4. THÔNG TIN THIẾT BỊ, BUNDLE & PHIÊN BẢN GAME
 // ============================================================================
 static NSString *CurrentDeviceModel(void) {
     struct utsname systemInfo;
@@ -733,7 +798,7 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 // ============================================================================
-// 4. GIAO DIỆN EMPTY MOD (ĐEN PHỐI TÍM, NÚT M ĐEN CHỮ TRẮNG, CÓ NÚT X TẮT)
+// 5. GIAO DIỆN EMPTY MOD (ĐEN PHỐI TÍM, NÚT M ĐEN CHỮ TRẮNG, CÓ NÚT X TẮT)
 // ============================================================================
 @interface EmptyModRootVC : UIViewController @end
 @implementation EmptyModRootVC
@@ -1097,7 +1162,7 @@ static UIImage *HomeTabPngIcon(void) {
 @end
 
 // ============================================================================
-// 5. KHỞI TẠO
+// 6. KHỞI TẠO
 // ============================================================================
 %ctor {
     @autoreleasepool {
