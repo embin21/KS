@@ -54,39 +54,41 @@
 #define DEF_RVA_SKILL_UPDATE_PAINT    0x1692158ULL
 #define DEF_RVA_SKILL_SET_ATTACK      0x169B96CULL
 
-// Field Offset mặc định (có thể tự cập nhật động khi runtime đọc instance)
-static uintptr_t g_offCharDame       UNUSED_OFF = 0x70;
-static uintptr_t g_offCharDameDown   UNUSED_OFF = 0x74;
-static uintptr_t g_offCharHpNew      UNUSED_OFF = 0x84;
-static uintptr_t g_offCharMaxHp      UNUSED_OFF = 0x88;
-static uintptr_t g_offCharHpShow     UNUSED_OFF = 0x8C;
-static uintptr_t g_offCharHpPriv     UNUSED_OFF = 0xA0;
-static uintptr_t g_offCharMp         UNUSED_OFF = 0x7C;
-static uintptr_t g_offCharMaxMp      UNUSED_OFF = 0x80;
+// Field Offset mặc định (tự cập nhật động khi runtime đọc instance)
+static uintptr_t g_offCharDame         UNUSED_OFF = 0x70;
+static uintptr_t g_offCharDameDown     UNUSED_OFF = 0x74;
+static uintptr_t g_offCharHpNew        UNUSED_OFF = 0x84;
+static uintptr_t g_offCharMaxHp        UNUSED_OFF = 0x88;
+static uintptr_t g_offCharHpShow       UNUSED_OFF = 0x8C;
+static uintptr_t g_offCharHpPriv       UNUSED_OFF = 0xA0;
+static uintptr_t g_offCharMp           UNUSED_OFF = 0x7C;
+static uintptr_t g_offCharMaxMp        UNUSED_OFF = 0x80;
 
-static uintptr_t g_offMobHp          UNUSED_OFF = 0x2C;
-static uintptr_t g_offMobMaxHp       UNUSED_OFF = 0x30;
-static uintptr_t g_offMobDame        UNUSED_OFF = 0x88;
-static uintptr_t g_offMobDameMp      UNUSED_OFF = 0x8C;
-static uintptr_t g_offMobCFocus      UNUSED_OFF = 0x78;
-static uintptr_t g_offMobDamageBy    UNUSED_OFF = 0x170;
+static uintptr_t g_offMobHp            UNUSED_OFF = 0x2C;
+static uintptr_t g_offMobMaxHp         UNUSED_OFF = 0x30;
+static uintptr_t g_offMobDame          UNUSED_OFF = 0x88;
+static uintptr_t g_offMobDameMp        UNUSED_OFF = 0x8C;
+static uintptr_t g_offMobCFocus        UNUSED_OFF = 0x78;
+static uintptr_t g_offMobDamageBy      UNUSED_OFF = 0x170;
 static uintptr_t g_offMobDamageThenDie UNUSED_OFF = 0x178;
-static uintptr_t g_offMobIdSkillAtk  UNUSED_OFF = 0x188;
+static uintptr_t g_offMobIdSkillAtk    UNUSED_OFF = 0x188;
 
-static uintptr_t g_offDartDame       UNUSED_OFF = 0x34;
-static uintptr_t g_offDartDameMp     UNUSED_OFF = 0x38;
-static uintptr_t g_offDartMobTpl     UNUSED_OFF = 0x58;
+static uintptr_t g_offDartDame         UNUSED_OFF = 0x34;
+static uintptr_t g_offDartDameMp       UNUSED_OFF = 0x38;
+static uintptr_t g_offDartMobTpl       UNUSED_OFF = 0x58;
 
-static uintptr_t g_offSkillId        UNUSED_OFF = 0x18;
-static uintptr_t g_offSkillLevel     UNUSED_OFF = 0x20;
-static uintptr_t g_offSkillCooldown  UNUSED_OFF = 0x24;
-static uintptr_t g_offSkillLastUse   UNUSED_OFF = 0x28;
-static uintptr_t g_offSkillTimeTemp  UNUSED_OFF = 0x30;
-static uintptr_t g_offSkillManaUse   UNUSED_OFF = 0x40;
+static uintptr_t g_offSkillId          UNUSED_OFF = 0x18;
+static uintptr_t g_offSkillLevel       UNUSED_OFF = 0x20;
+static uintptr_t g_offSkillCooldown    UNUSED_OFF = 0x24;
+static uintptr_t g_offSkillLastUse     UNUSED_OFF = 0x28;
+static uintptr_t g_offSkillTimeTemp    UNUSED_OFF = 0x30;
+static uintptr_t g_offSkillManaUse     UNUSED_OFF = 0x40;
 
 // ============================================================================
-// 2. DYNAMIC HOOK ENGINE RESOLVER (MSHookFunction / DobbyHook / Substrate)
+// 2. DYNAMIC HOOK ENGINE RESOLVER (RTLD_DEFAULT + DLOPEN + DYLD IMAGES)
 // ============================================================================
+extern "C" __attribute__((weak_import)) void MSHookFunction(void *symbol, void *replace, void **result);
+
 typedef void (*fn_ms_hook_t)(void *symbol, void *replace, void **result);
 typedef int  (*fn_dobby_hook_t)(void *address, void *replace_call, void **origin_call);
 
@@ -98,34 +100,119 @@ typedef enum {
 
 static HookBackendKind g_hookBackend = HOOK_BACKEND_NONE;
 static NSString *g_hookSymName = @"none";
+static NSString *g_loadedHookImgsStr = @"HookImgs: none";
 static fn_ms_hook_t g_fnMSHook = NULL;
 static fn_dobby_hook_t g_fnDobbyHook = NULL;
 
-static void ResolveHookBackend(void) {
-    if (g_hookBackend != HOOK_BACKEND_NONE) return;
+static bool TryResolveFromHandle(void *handle, NSString *srcTag) {
+    if (!handle) return false;
 
-    void *symMS = dlsym(RTLD_DEFAULT, "MSHookFunction");
-    if (symMS) {
-        g_fnMSHook = (fn_ms_hook_t)symMS;
-        g_hookBackend = HOOK_BACKEND_MSHOOK;
-        g_hookSymName = @"MSHookFunction";
-        return;
+    const char *msNames[] = { "MSHookFunction", "SubstrateHookFunction", "HBHookFunction" };
+    for (size_t i = 0; i < sizeof(msNames) / sizeof(msNames[0]); i++) {
+        void *sym = dlsym(handle, msNames[i]);
+        if (sym) {
+            g_fnMSHook = (fn_ms_hook_t)sym;
+            g_hookBackend = HOOK_BACKEND_MSHOOK;
+            g_hookSymName = [NSString stringWithFormat:@"%s(%@)", msNames[i], srcTag];
+            return true;
+        }
     }
 
-    void *symSub = dlsym(RTLD_DEFAULT, "SubstrateHookFunction");
-    if (symSub) {
-        g_fnMSHook = (fn_ms_hook_t)symSub;
-        g_hookBackend = HOOK_BACKEND_MSHOOK;
-        g_hookSymName = @"SubstrateHookFunction";
-        return;
-    }
-
-    void *symDobby = dlsym(RTLD_DEFAULT, "DobbyHook");
+    void *symDobby = dlsym(handle, "DobbyHook");
     if (symDobby) {
         g_fnDobbyHook = (fn_dobby_hook_t)symDobby;
         g_hookBackend = HOOK_BACKEND_DOBBY;
-        g_hookSymName = @"DobbyHook";
+        g_hookSymName = [NSString stringWithFormat:@"DobbyHook(%@)", srcTag];
+        return true;
+    }
+
+    return false;
+}
+
+static void ScanLoadedHookImages(void) {
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path) continue;
+        if (strcasestr(path, "substrate") ||
+            strcasestr(path, "ellekit") ||
+            strcasestr(path, "substitute") ||
+            strcasestr(path, "dobby") ||
+            strcasestr(path, "hook") ||
+            strcasestr(path, "fishhook") ||
+            strcasestr(path, "esign") ||
+            strcasestr(path, "sideload") ||
+            strcasestr(path, "ks.dylib")) {
+            const char *slash = strrchr(path, '/');
+            const char *shortName = slash ? (slash + 1) : path;
+            NSString *item = [NSString stringWithUTF8String:shortName];
+            if (item && ![found containsObject:item]) {
+                [found addObject:item];
+            }
+        }
+    }
+    if (found.count > 0) {
+        g_loadedHookImgsStr = [NSString stringWithFormat:@"Imgs: %@", [found componentsJoinedByString:@", "]];
+    } else {
+        g_loadedHookImgsStr = [NSString stringWithFormat:@"Imgs(%u): no-hook-lib", count];
+    }
+}
+
+static void ResolveHookBackend(void) {
+    ScanLoadedHookImages();
+    if (g_hookBackend != HOOK_BACKEND_NONE) return;
+
+    // 1) Weak-linked symbol trực tiếp (khi build với KS_LIBRARIES = substrate)
+    if (MSHookFunction != NULL) {
+        g_fnMSHook = (fn_ms_hook_t)MSHookFunction;
+        g_hookBackend = HOOK_BACKEND_MSHOOK;
+        g_hookSymName = @"MSHook(weak)";
         return;
+    }
+
+    // 2) RTLD_DEFAULT & RTLD_MAIN_ONLY
+    if (TryResolveFromHandle(RTLD_DEFAULT, @"DEF")) return;
+    if (TryResolveFromHandle(RTLD_MAIN_ONLY, @"MAIN")) return;
+
+    // 3) Thử dlopen các đường dẫn phổ biến của Substrate / ElleKit / Dobby / @executable_path
+    const char *candidatePaths[] = {
+        "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+        "/usr/lib/libsubstrate.dylib",
+        "/usr/lib/libellekit.dylib",
+        "/var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+        "/var/jb/usr/lib/libsubstrate.dylib",
+        "/var/jb/usr/lib/libellekit.dylib",
+        "@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+        "@executable_path/Frameworks/libsubstrate.dylib",
+        "@executable_path/Frameworks/libellekit.dylib",
+        "@executable_path/Frameworks/libdobby.dylib",
+        "@rpath/CydiaSubstrate.framework/CydiaSubstrate",
+        "@rpath/libsubstrate.dylib",
+        "@rpath/libellekit.dylib",
+        "@rpath/libdobby.dylib"
+    };
+    for (size_t i = 0; i < sizeof(candidatePaths) / sizeof(candidatePaths[0]); i++) {
+        void *h = dlopen(candidatePaths[i], RTLD_NOW | RTLD_GLOBAL);
+        if (h) {
+            const char *slash = strrchr(candidatePaths[i], '/');
+            NSString *tag = [NSString stringWithUTF8String:(slash ? slash + 1 : candidatePaths[i])] ?: @"dl";
+            if (TryResolveFromHandle(h, tag)) return;
+        }
+    }
+
+    // 4) Quét qua từng image đã nạp trong dyld bằng dlopen(..., RTLD_NOLOAD)
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path) continue;
+        if (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/system/")) continue;
+        void *h = dlopen(path, RTLD_NOLOAD);
+        if (h) {
+            const char *slash = strrchr(path, '/');
+            NSString *tag = [NSString stringWithUTF8String:(slash ? slash + 1 : path)] ?: @"img";
+            if (TryResolveFromHandle(h, tag)) return;
+        }
     }
 
     g_hookBackend = HOOK_BACKEND_NONE;
@@ -647,14 +734,14 @@ static void RunAutoUpdateAndHook(void) {
     g_hookAttemptCount = 19;
     g_runtimeReportStr = [NSString stringWithFormat:@"UI Mode (Base: %@ 0x%lx) | %@",
                           g_baseNameStr, (unsigned long)g_base, g_probeStatusStr];
-    g_rvaLogStr = [NSString stringWithFormat:@"%@\nENABLE_SAFE_HOOKS = 0\nChưa gắn hook.", g_probeStatusStr];
+    g_rvaLogStr = [NSString stringWithFormat:@"%@\n%@\nENABLE_SAFE_HOOKS = 0", g_probeStatusStr, g_loadedHookImgsStr];
 #else
     if (g_base == 0) {
         g_base = DetectGameBase();
     }
     if (g_base == 0) {
         g_runtimeReportStr = [NSString stringWithFormat:@"Base = 0x0 | %@", g_probeStatusStr];
-        g_rvaLogStr = [NSString stringWithFormat:@"%@\nRVA Log: Không tìm thấy base.", g_probeStatusStr];
+        g_rvaLogStr = [NSString stringWithFormat:@"%@\n%@\nKhông tìm thấy base.", g_probeStatusStr, g_loadedHookImgsStr];
         return;
     }
 
@@ -688,8 +775,8 @@ static void RunAutoUpdateAndHook(void) {
     int autoFoundNow = 0;
 
     NSMutableString *logBuilder = [NSMutableString string];
-    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n%@ | OffCal: %d\n",
-     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base, g_probeStatusStr, g_autoUpdatedFieldCount];
+    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n%@ | OffCal: %d\n%@\n",
+     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base, g_probeStatusStr, g_autoUpdatedFieldCount, g_loadedHookImgsStr];
 
     for (size_t i = 0; i < count; i++) {
         uint64_t scannedRva = ScanSignatureInIl2Cpp(g_base, effectiveTextSize, slots[i].sig, slots[i].mask, slots[i].sigLen, slots[i].defaultRva);
@@ -1059,7 +1146,7 @@ static UIImage *HomeTabPngIcon(void) {
     self.rvaLogLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 22, logColW - 16, bodyH - 28)];
     self.rvaLogLabel.numberOfLines = 0;
     self.rvaLogLabel.textColor = [UIColor colorWithRed:0.86 green:0.78 blue:1.0 alpha:1.0];
-    self.rvaLogLabel.font = [UIFont monospacedSystemFontOfSize:7.5 weight:UIFontWeightRegular];
+    self.rvaLogLabel.font = [UIFont monospacedSystemFontOfSize:7.2 weight:UIFontWeightRegular];
     self.rvaLogLabel.text = g_rvaLogStr;
     [self.modRvaLogColumn addSubview:self.rvaLogLabel];
 
