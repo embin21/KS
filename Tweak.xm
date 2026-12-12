@@ -100,7 +100,7 @@ typedef enum {
 
 static HookBackendKind g_hookBackend = HOOK_BACKEND_NONE;
 static NSString *g_hookSymName = @"none";
-static NSString *g_loadedHookImgsStr = @"HookImgs: none";
+static NSString *g_loadedHookImgsStr = @"Imgs: none";
 static fn_ms_hook_t g_fnMSHook = NULL;
 static fn_dobby_hook_t g_fnDobbyHook = NULL;
 
@@ -163,7 +163,6 @@ static void ResolveHookBackend(void) {
     ScanLoadedHookImages();
     if (g_hookBackend != HOOK_BACKEND_NONE) return;
 
-    // 1) Weak-linked symbol trực tiếp (khi build với KS_LIBRARIES = substrate)
     if (MSHookFunction != NULL) {
         g_fnMSHook = (fn_ms_hook_t)MSHookFunction;
         g_hookBackend = HOOK_BACKEND_MSHOOK;
@@ -171,11 +170,9 @@ static void ResolveHookBackend(void) {
         return;
     }
 
-    // 2) RTLD_DEFAULT & RTLD_MAIN_ONLY
     if (TryResolveFromHandle(RTLD_DEFAULT, @"DEF")) return;
     if (TryResolveFromHandle(RTLD_MAIN_ONLY, @"MAIN")) return;
 
-    // 3) Thử dlopen các đường dẫn phổ biến của Substrate / ElleKit / Dobby / @executable_path
     const char *candidatePaths[] = {
         "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
         "/usr/lib/libsubstrate.dylib",
@@ -201,7 +198,6 @@ static void ResolveHookBackend(void) {
         }
     }
 
-    // 4) Quét qua từng image đã nạp trong dyld bằng dlopen(..., RTLD_NOLOAD)
     uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; i++) {
         const char *path = _dyld_get_image_name(i);
