@@ -4,6 +4,7 @@
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <mach/mach.h>
+#import <libkern/OSCacheControl.h>
 #import <string.h>
 #import <stdint.h>
 #import <stdbool.h>
@@ -12,7 +13,7 @@
 #define UNUSED_OFF __attribute__((unused))
 
 // ============================================================================
-// 1. CẤU HÌNH VÙNG MÃ & AUTO-UPDATE RVA / FIELD OFFSET
+// 1. CẤU HÌNH VÙNG MÃ & RVA / FIELD OFFSET
 // ============================================================================
 #define ENABLE_SAFE_HOOKS    1
 #define EXPECTED_TEXT_SIZE   0x3DF4000ULL
@@ -54,7 +55,7 @@
 #define DEF_RVA_SKILL_UPDATE_PAINT    0x1692158ULL
 #define DEF_RVA_SKILL_SET_ATTACK      0x169B96CULL
 
-// Field Offset mặc định (tự cập nhật động khi runtime đọc instance)
+// Field Offset mặc định
 static uintptr_t g_offCharDame         UNUSED_OFF = 0x70;
 static uintptr_t g_offCharDameDown     UNUSED_OFF = 0x74;
 static uintptr_t g_offCharHpNew        UNUSED_OFF = 0x84;
@@ -85,49 +86,16 @@ static uintptr_t g_offSkillTimeTemp    UNUSED_OFF = 0x30;
 static uintptr_t g_offSkillManaUse     UNUSED_OFF = 0x40;
 
 // ============================================================================
-// 2. DYNAMIC HOOK ENGINE RESOLVER (RTLD_DEFAULT + DLOPEN + DYLD IMAGES)
+// 2. BUILT-IN ARM64 INLINE HOOK ENGINE (KHÔNG CẦN SUBSTRATE / ELLEKIT NGOÀI)
 // ============================================================================
-extern "C" __attribute__((weak_import)) void MSHookFunction(void *symbol, void *replace, void **result);
+#define MAX_INLINE_SLOTS 32
+#define TRAMPOLINE_SLOT_SIZE 32
 
-typedef void (*fn_ms_hook_t)(void *symbol, void *replace, void **result);
-typedef int  (*fn_dobby_hook_t)(void *address, void *replace_call, void **origin_call);
-
-typedef enum {
-    HOOK_BACKEND_NONE = 0,
-    HOOK_BACKEND_MSHOOK = 1,
-    HOOK_BACKEND_DOBBY = 2
-} HookBackendKind;
-
-static HookBackendKind g_hookBackend = HOOK_BACKEND_NONE;
-static NSString *g_hookSymName = @"none";
-static NSString *g_loadedHookImgsStr = @"Imgs: none";
-static fn_ms_hook_t g_fnMSHook = NULL;
-static fn_dobby_hook_t g_fnDobbyHook = NULL;
-
-static bool TryResolveFromHandle(void *handle, NSString *srcTag) {
-    if (!handle) return false;
-
-    const char *msNames[] = { "MSHookFunction", "SubstrateHookFunction", "HBHookFunction" };
-    for (size_t i = 0; i < sizeof(msNames) / sizeof(msNames[0]); i++) {
-        void *sym = dlsym(handle, msNames[i]);
-        if (sym) {
-            g_fnMSHook = (fn_ms_hook_t)sym;
-            g_hookBackend = HOOK_BACKEND_MSHOOK;
-            g_hookSymName = [NSString stringWithFormat:@"%s(%@)", msNames[i], srcTag];
-            return true;
-        }
-    }
-
-    void *symDobby = dlsym(handle, "DobbyHook");
-    if (symDobby) {
-        g_fnDobbyHook = (fn_dobby_hook_t)symDobby;
-        g_hookBackend = HOOK_BACKEND_DOBBY;
-        g_hookSymName = [NSString stringWithFormat:@"DobbyHook(%@)", srcTag];
-        return true;
-    }
-
-    return false;
-}
+static uint8_t *g_trampolinePool = NULL;
+static size_t g_trampolineUsed = 0;
+static NSString *g_hookSymName = @"BuiltInARM64";
+static NSString *g_lastHookErr = @"none";
+static NSString *g_loadedHookImgsStr = @"Imgs: init";
 
 static void ScanLoadedHookImages(void) {
     NSMutableArray<NSString *> *found = [NSMutableArray array];
@@ -140,7 +108,6 @@ static void ScanLoadedHookImages(void) {
             strcasestr(path, "substitute") ||
             strcasestr(path, "dobby") ||
             strcasestr(path, "hook") ||
-            strcasestr(path, "fishhook") ||
             strcasestr(path, "esign") ||
             strcasestr(path, "sideload") ||
             strcasestr(path, "ks.dylib")) {
@@ -153,83 +120,128 @@ static void ScanLoadedHookImages(void) {
         }
     }
     if (found.count > 0) {
-        g_loadedHookImgsStr = [NSString stringWithFormat:@"Imgs: %@", [found componentsJoinedByString:@", "]];
+        g_loadedHookImgsStr = [NSString stringWithFormat:@"Imgs(%u): %@", count, [found componentsJoinedByString:@", "]];
     } else {
-        g_loadedHookImgsStr = [NSString stringWithFormat:@"Imgs(%u): no-hook-lib", count];
+        g_loadedHookImgsStr = [NSString stringWithFormat:@"Imgs(%u): standalone", count];
     }
 }
 
-static void ResolveHookBackend(void) {
-    ScanLoadedHookImages();
-    if (g_hookBackend != HOOK_BACKEND_NONE) return;
+static bool EnsureTrampolinePool(void) {
+    if (g_trampolinePool != NULL) return true;
+    vm_address_t addr = 0;
+    vm_size_t poolSize = 0x4000; // 16KB
+    kern_return_t kr = vm_allocate(mach_task_self(), &addr, poolSize, VM_FLAGS_ANYWHERE);
+    if (kr != KERN_SUCCESS || addr == 0) {
+        g_lastHookErr = [NSString stringWithFormat:@"vm_alloc=%d", kr];
+        return false;
+    }
+    g_trampolinePool = (uint8_t *)addr;
+    g_trampolineUsed = 0;
+    return true;
+}
 
-    if (MSHookFunction != NULL) {
-        g_fnMSHook = (fn_ms_hook_t)MSHookFunction;
-        g_hookBackend = HOOK_BACKEND_MSHOOK;
-        g_hookSymName = @"MSHook(weak)";
-        return;
+static void WriteAbsJump16(uint8_t *dst, uintptr_t targetAddr) {
+    // LDR X16, #8  -> 0x58000050
+    // BR  X16      -> 0xD61F0200
+    // .quad targetAddr
+    uint32_t insn0 = 0x58000050;
+    uint32_t insn1 = 0xD61F0200;
+    memcpy(dst + 0, &insn0, 4);
+    memcpy(dst + 4, &insn1, 4);
+    memcpy(dst + 8, &targetAddr, 8);
+}
+
+static bool BuiltInARM64Hook(void *target, void *replaceFn, void **origFn) {
+    if (!target || !replaceFn || !origFn) return false;
+    if (!EnsureTrampolinePool()) return false;
+    if (g_trampolineUsed + TRAMPOLINE_SLOT_SIZE > 0x4000) {
+        g_lastHookErr = @"pool_full";
+        return false;
     }
 
-    if (TryResolveFromHandle(RTLD_DEFAULT, @"DEF")) return;
-    if (TryResolveFromHandle(RTLD_MAIN_ONLY, @"MAIN")) return;
+    uintptr_t targetAddr = (uintptr_t)target;
+    uintptr_t replaceAddr = (uintptr_t)replaceFn;
 
-    const char *candidatePaths[] = {
-        "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
-        "/usr/lib/libsubstrate.dylib",
-        "/usr/lib/libellekit.dylib",
-        "/var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
-        "/var/jb/usr/lib/libsubstrate.dylib",
-        "/var/jb/usr/lib/libellekit.dylib",
-        "@executable_path/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
-        "@executable_path/Frameworks/libsubstrate.dylib",
-        "@executable_path/Frameworks/libellekit.dylib",
-        "@executable_path/Frameworks/libdobby.dylib",
-        "@rpath/CydiaSubstrate.framework/CydiaSubstrate",
-        "@rpath/libsubstrate.dylib",
-        "@rpath/libellekit.dylib",
-        "@rpath/libdobby.dylib"
-    };
-    for (size_t i = 0; i < sizeof(candidatePaths) / sizeof(candidatePaths[0]); i++) {
-        void *h = dlopen(candidatePaths[i], RTLD_NOW | RTLD_GLOBAL);
-        if (h) {
-            const char *slash = strrchr(candidatePaths[i], '/');
-            NSString *tag = [NSString stringWithUTF8String:(slash ? slash + 1 : candidatePaths[i])] ?: @"dl";
-            if (TryResolveFromHandle(h, tag)) return;
+    // Kiểm tra các lệnh đầu có chứa PC-relative branch/adrp dễ lệch khi dời 16 byte không
+    const uint32_t *origInsns = (const uint32_t *)targetAddr;
+    for (int i = 0; i < 4; i++) {
+        uint32_t op = origInsns[i];
+        // B / BL (0x14000000 / 0x94000000) hoặc B.cond / CBZ / CBNZ / TBZ / TBNZ
+        if ((op & 0x7C000000) == 0x14000000 ||
+            (op & 0xFF000010) == 0x54000000 ||
+            (op & 0x7E000000) == 0x34000000 ||
+            (op & 0x7E000000) == 0x36000000) {
+            g_lastHookErr = @"pc_rel_branch";
+            return false;
         }
     }
 
-    uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count; i++) {
-        const char *path = _dyld_get_image_name(i);
-        if (!path) continue;
-        if (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/system/")) continue;
-        void *h = dlopen(path, RTLD_NOLOAD);
-        if (h) {
-            const char *slash = strrchr(path, '/');
-            NSString *tag = [NSString stringWithUTF8String:(slash ? slash + 1 : path)] ?: @"img";
-            if (TryResolveFromHandle(h, tag)) return;
-        }
+    // 1. Cấp quyền RW cho pool để ghi trampoline
+    kern_return_t krPoolRW = vm_protect(mach_task_self(),
+                                        (vm_address_t)g_trampolinePool,
+                                        0x4000,
+                                        FALSE,
+                                        VM_PROT_READ | VM_PROT_WRITE);
+    if (krPoolRW != KERN_SUCCESS) {
+        g_lastHookErr = [NSString stringWithFormat:@"pool_rw=%d", krPoolRW];
+        return false;
     }
 
-    g_hookBackend = HOOK_BACKEND_NONE;
-    g_hookSymName = @"dlsym=NULL";
+    uint8_t *tramp = g_trampolinePool + g_trampolineUsed;
+    g_trampolineUsed += TRAMPOLINE_SLOT_SIZE;
+
+    // Sao chép 16 byte đầu hàm gốc + nhảy về targetAddr + 16
+    memcpy(tramp, (void *)targetAddr, 16);
+    WriteAbsJump16(tramp + 16, targetAddr + 16);
+
+    // Chuyển pool sang RX để thực thi trampoline
+    kern_return_t krPoolRX = vm_protect(mach_task_self(),
+                                        (vm_address_t)g_trampolinePool,
+                                        0x4000,
+                                        FALSE,
+                                        VM_PROT_READ | VM_PROT_EXECUTE);
+    if (krPoolRX != KERN_SUCCESS) {
+        g_lastHookErr = [NSString stringWithFormat:@"pool_rx_blocked=%d(NO_JIT)", krPoolRX];
+        return false;
+    }
+    sys_icache_invalidate(tramp, TRAMPOLINE_SLOT_SIZE);
+
+    // 2. Mở quyền ghi trang chứa hàm gốc (VM_PROT_COPY nếu trang gốc chỉ RX)
+    vm_size_t pageSize = vm_page_size;
+    vm_address_t pageStart = targetAddr & ~(pageSize - 1);
+    vm_size_t patchSpan = ((targetAddr + 16) > (pageStart + pageSize)) ? (pageSize * 2) : pageSize;
+
+    kern_return_t krCodeRW = vm_protect(mach_task_self(),
+                                        pageStart,
+                                        patchSpan,
+                                        FALSE,
+                                        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    if (krCodeRW != KERN_SUCCESS) {
+        g_lastHookErr = [NSString stringWithFormat:@"code_rw=%d", krCodeRW];
+        return false;
+    }
+
+    // Ghi lệnh nhảy tới replaceFn tại đầu hàm gốc
+    WriteAbsJump16((uint8_t *)targetAddr, replaceAddr);
+
+    // Khôi phục lại quyền RX cho trang mã game
+    kern_return_t krCodeRX = vm_protect(mach_task_self(),
+                                        pageStart,
+                                        patchSpan,
+                                        FALSE,
+                                        VM_PROT_READ | VM_PROT_EXECUTE);
+    if (krCodeRX != KERN_SUCCESS) {
+        g_lastHookErr = [NSString stringWithFormat:@"code_rx=%d(W^X)", krCodeRX];
+        return false;
+    }
+    sys_icache_invalidate((void *)targetAddr, 16);
+
+    *origFn = (void *)tramp;
+    return true;
 }
 
 static bool InvokeHookFunction(void *target, void *replaceFn, void **origFn) {
-    if (!target || !replaceFn) return false;
-    ResolveHookBackend();
-
-    if (g_hookBackend == HOOK_BACKEND_MSHOOK && g_fnMSHook) {
-        g_fnMSHook(target, replaceFn, origFn);
-        return (origFn && *origFn != NULL);
-    }
-
-    if (g_hookBackend == HOOK_BACKEND_DOBBY && g_fnDobbyHook) {
-        int ret = g_fnDobbyHook(target, replaceFn, origFn);
-        return (ret == 0 && origFn && *origFn != NULL);
-    }
-
-    return false;
+    return BuiltInARM64Hook(target, replaceFn, origFn);
 }
 
 // ============================================================================
@@ -253,7 +265,7 @@ static int g_autoFoundRvaCount = 0;
 static int g_autoUpdatedFieldCount = 0;
 static NSString *g_probeStatusStr = @"Probe: init";
 static NSString *g_runtimeReportStr = @"Đang chờ quét base & auto-offset...";
-static NSString *g_rvaLogStr = @"RVA Log: Đang khởi tạo auto-offset...";
+static NSString *g_rvaLogStr = @"RVA Log: Đang khởi tạo...";
 
 typedef struct {
     const char *key;
@@ -269,9 +281,16 @@ typedef struct {
     BOOL hookedOk;
 } AutoRvaSlot;
 
-__attribute__((noinline))
+__attribute__((noinline, naked))
 static int32_t ProbeTargetFn(int32_t x) {
-    return x + 1;
+    __asm__ volatile(
+        "nop\n"
+        "nop\n"
+        "nop\n"
+        "nop\n"
+        "add w0, w0, #1\n"
+        "ret\n"
+    );
 }
 
 typedef int32_t (*fn_probe_t)(int32_t);
@@ -285,19 +304,21 @@ static int32_t hook_probe_fn(int32_t x) {
 }
 
 static void ProbeHookEngine(void) {
+    ScanLoadedHookImages();
 #if ENABLE_SAFE_HOOKS
-    ResolveHookBackend();
     if (orig_probe_fn == NULL) {
         InvokeHookFunction((void *)ProbeTargetFn, (void *)hook_probe_fn, (void **)&orig_probe_fn);
     }
-    int32_t beforeHits = g_probeHits;
-    int32_t res = ProbeTargetFn(5);
-    if (orig_probe_fn != NULL && g_probeHits > beforeHits) {
-        g_probeStatusStr = [NSString stringWithFormat:@"%@: OK (res=%d)", g_hookSymName, res];
-    } else if (orig_probe_fn != NULL) {
-        g_probeStatusStr = [NSString stringWithFormat:@"%@: ORIG_SET/NO_HIT", g_hookSymName];
+    if (orig_probe_fn != NULL) {
+        int32_t beforeHits = g_probeHits;
+        int32_t res = ProbeTargetFn(5);
+        if (g_probeHits > beforeHits) {
+            g_probeStatusStr = [NSString stringWithFormat:@"%@: OK (res=%d)", g_hookSymName, res];
+        } else {
+            g_probeStatusStr = [NSString stringWithFormat:@"%@: ORIG_SET/NO_HIT", g_hookSymName];
+        }
     } else {
-        g_probeStatusStr = [NSString stringWithFormat:@"%@: FAIL/NULL", g_hookSymName];
+        g_probeStatusStr = [NSString stringWithFormat:@"%@: FAIL(%@)", g_hookSymName, g_lastHookErr];
     }
 #else
     g_probeStatusStr = @"HookEngine: DISABLED";
