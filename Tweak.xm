@@ -103,6 +103,7 @@ static int g_hookedTotal = 0;
 static int g_hookAttemptCount = 0;
 static int g_autoFoundRvaCount = 0;
 static int g_autoUpdatedFieldCount = 0;
+static NSString *g_probeStatusStr = @"Probe: init";
 static NSString *g_runtimeReportStr = @"Đang chờ quét base & auto-offset...";
 static NSString *g_rvaLogStr = @"RVA Log: Đang khởi tạo auto-offset...";
 
@@ -119,6 +120,41 @@ typedef struct {
     void **origFn;
     BOOL hookedOk;
 } AutoRvaSlot;
+
+// Hàm mẫu nội bộ để kiểm tra hook engine trên thiết bị
+__attribute__((noinline))
+static int32_t ProbeTargetFn(int32_t x) {
+    return x + 1;
+}
+
+typedef int32_t (*fn_probe_t)(int32_t);
+static fn_probe_t orig_probe_fn = NULL;
+static volatile int32_t g_probeHits = 0;
+
+static int32_t hook_probe_fn(int32_t x) {
+    __sync_fetch_and_add(&g_probeHits, 1);
+    int32_t baseVal = orig_probe_fn ? orig_probe_fn(x) : (x + 1);
+    return baseVal + 10;
+}
+
+static void ProbeHookEngine(void) {
+#if ENABLE_SAFE_HOOKS
+    if (orig_probe_fn == NULL) {
+        MSHookFunction((void *)ProbeTargetFn, (void *)hook_probe_fn, (void **)&orig_probe_fn);
+    }
+    int32_t beforeHits = g_probeHits;
+    int32_t res = ProbeTargetFn(5);
+    if (orig_probe_fn != NULL && g_probeHits > beforeHits) {
+        g_probeStatusStr = [NSString stringWithFormat:@"HookEngine: OK (res=%d)", res];
+    } else if (orig_probe_fn != NULL) {
+        g_probeStatusStr = @"HookEngine: ORIG_SET/NO_HIT";
+    } else {
+        g_probeStatusStr = @"HookEngine: MSHook=NULL";
+    }
+#else
+    g_probeStatusStr = @"HookEngine: DISABLED";
+#endif
+}
 
 static inline bool IsLikelyPtr(void *ptr) {
     uintptr_t v = (uintptr_t)ptr;
@@ -278,7 +314,6 @@ static fn_bool_p_t         orig_skill_isCooldownTemp = NULL;
 static fn_void_p_t         orig_skill_updateAutoSkill = NULL;
 static fn_void_p_t         orig_skill_fixUpdateCharSkill = NULL;
 
-// Signature xác thực đúng MonsterGame.getStatus() và MonsterGame.update() từ dump
 static const uint8_t kSigMobGetStatus[]  = { 0x00, 0x40, 0x40, 0xB9, 0xC0, 0x03, 0x5F, 0xD6 };
 static const uint8_t kMaskMobGetStatus[] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
@@ -539,20 +574,22 @@ static uintptr_t DetectGameBase(void) {
 }
 
 static void RunAutoUpdateAndHook(void) {
+    ProbeHookEngine();
+
 #if !ENABLE_SAFE_HOOKS
     if (g_base == 0) g_base = DetectGameBase();
     g_hookedTotal = 0;
     g_hookAttemptCount = 19;
-    g_runtimeReportStr = [NSString stringWithFormat:@"UI Mode (Base: %@ 0x%lx)",
-                          g_baseNameStr, (unsigned long)g_base];
-    g_rvaLogStr = @"ENABLE_SAFE_HOOKS = 0\nChưa gắn hook.";
+    g_runtimeReportStr = [NSString stringWithFormat:@"UI Mode (Base: %@ 0x%lx) | %@",
+                          g_baseNameStr, (unsigned long)g_base, g_probeStatusStr];
+    g_rvaLogStr = [NSString stringWithFormat:@"%@\nENABLE_SAFE_HOOKS = 0\nChưa gắn hook.", g_probeStatusStr];
 #else
     if (g_base == 0) {
         g_base = DetectGameBase();
     }
     if (g_base == 0) {
-        g_runtimeReportStr = @"Base = 0x0 (chưa sẵn sàng)";
-        g_rvaLogStr = @"RVA Log: Không tìm thấy base.";
+        g_runtimeReportStr = [NSString stringWithFormat:@"Base = 0x0 | %@", g_probeStatusStr];
+        g_rvaLogStr = [NSString stringWithFormat:@"%@\nRVA Log: Không tìm thấy base.", g_probeStatusStr];
         return;
     }
 
@@ -586,8 +623,8 @@ static void RunAutoUpdateAndHook(void) {
     int autoFoundNow = 0;
 
     NSMutableString *logBuilder = [NSMutableString string];
-    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\nAutoRVA: quét il2cpp | OffCal: %d\n",
-     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base, g_autoUpdatedFieldCount];
+    [logBuilder appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n%@ | OffCal: %d\n",
+     g_baseNameStr, g_baseImageIndex, (unsigned long)g_base, g_probeStatusStr, g_autoUpdatedFieldCount];
 
     for (size_t i = 0; i < count; i++) {
         uint64_t scannedRva = ScanSignatureInIl2Cpp(g_base, effectiveTextSize, slots[i].sig, slots[i].mask, slots[i].sigLen, slots[i].defaultRva);
