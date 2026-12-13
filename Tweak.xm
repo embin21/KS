@@ -484,15 +484,15 @@ static void IpkScanImageRuntime(uint32_t imageIndex, NSMutableString *logOut, in
 
             Class cls = objc_getClass(cname);
             IMP impPtr = cls ? class_getMethodImplementation(cls, @selector(description)) : NULL;
-          uint64_t rva = 0;
-uintptr_t rtAddr = (uintptr_t)impPtr;
-if (rtAddr > effBase && tSize > 0 && (rtAddr - effBase) < tSize) {
-    rva = (uint64_t)(rtAddr - effBase);
-} else if (cls) {
-    NSString *clsAddrStr = [NSString stringWithFormat:@"%p", cls];
-    unsigned long long parsed = strtoull([clsAddrStr UTF8String] ?: "0", NULL, 16);
-    rva = (uint64_t)(parsed & 0xFFFFFFULL);
-}
+            uint64_t rva = 0;
+            uintptr_t rtAddr = (uintptr_t)impPtr;
+            if (rtAddr > effBase && tSize > 0 && (rtAddr - effBase) < tSize) {
+                rva = (uint64_t)(rtAddr - effBase);
+            } else if (cls) {
+                NSString *clsAddrStr = [NSString stringWithFormat:@"%p", cls];
+                unsigned long long parsedAddr = strtoull([clsAddrStr UTF8String] ?: "0", NULL, 16);
+                rva = (uint64_t)(parsedAddr & 0xFFFFFFULL);
+            }
 
             if (IpkIsPlayerRelated(cname) && espOut.count < 8) {
                 IpkEspEntity *ent = [[IpkEspEntity alloc] init];
@@ -721,7 +721,6 @@ static UIImage *IpkCyberIconPng(void) {
     UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
 
-    // Khiên lục giác / tia kiếm sắc nét tông tím-cyan tĩnh (không RGB)
     UIBezierPath *hex = [UIBezierPath bezierPath];
     [hex moveToPoint:CGPointMake(18, 3)];
     [hex addLineToPoint:CGPointMake(31, 10.5)];
@@ -737,7 +736,6 @@ static UIImage *IpkCyberIconPng(void) {
     CGContextSetLineWidth(ctx, 1.8);
     [hex stroke];
 
-    // Biểu tượng tia sét/lưỡi dao sắc ở trung tâm
     UIBezierPath *blade = [UIBezierPath bezierPath];
     [blade moveToPoint:CGPointMake(20.5, 7)];
     [blade addLineToPoint:CGPointMake(10.5, 19.5)];
@@ -971,7 +969,7 @@ static UIImage *IpkCyberIconPng(void) {
         self.runScanBtn.frame = CGRectMake(10 + halfBtnW, 6, halfBtnW, 24);
         self.spawnedHeaderLbl.frame = CGRectMake(8, 34, contentW - 16, 14);
         self.spawnedButtonsScroll.frame = CGRectMake(6, 50, contentW - 12, MAX(36.0, topControlsH - 80.0));
-        self.copyLogBtn.frame = CGRectMake(6, topControlsH - 26, contentW - 12, 22);
+        self.pasteboardLogBtn.frame = CGRectMake(6, topControlsH - 26, contentW - 12, 22);
 
         self.logHeaderLbl.frame = CGRectMake(8, 6, contentW - 16, 16);
         self.rvaLogView.frame = CGRectMake(6, 24, contentW - 12, MAX(40.0, bottomLogH - 28.0));
@@ -1000,7 +998,7 @@ static UIImage *IpkCyberIconPng(void) {
         self.runScanBtn.frame = CGRectMake(scanX, 6, modColW - scanX - 6, 24);
         self.spawnedHeaderLbl.frame = CGRectMake(8, 34, modColW - 16, 14);
         self.spawnedButtonsScroll.frame = CGRectMake(6, 50, modColW - 12, MAX(40.0, bodyH - 84.0));
-        self.copyLogBtn.frame = CGRectMake(6, bodyH - 28, modColW - 12, 22);
+        self.pasteboardLogBtn.frame = CGRectMake(6, bodyH - 28, modColW - 12, 22);
 
         self.logHeaderLbl.frame = CGRectMake(8, 6, logColW - 16, 16);
         self.rvaLogView.frame = CGRectMake(6, 24, logColW - 12, MAX(40.0, bodyH - 30.0));
@@ -1189,14 +1187,14 @@ static UIImage *IpkCyberIconPng(void) {
     self.spawnedButtonsScroll.showsVerticalScrollIndicator = YES;
     [self.scanControlsView addSubview:self.spawnedButtonsScroll];
 
-    self.copyLogBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.copyLogBtn.backgroundColor = btnBg;
-    self.copyLogBtn.layer.cornerRadius = 6.0;
-    [self.copyLogBtn setTitle:@"Copy RVA Log" forState:UIControlStateNormal];
-    [self.copyLogBtn setTitleColor:[UIColor colorWithRed:0.82 green:0.65 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
-    self.copyLogBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
-    [self.copyLogBtn addTarget:self action:@selector(copyLogToClipboard) forControlEvents:UIControlEventTouchUpInside];
-    [self.scanControlsView addSubview:self.copyLogBtn];
+    self.pasteboardLogBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.pasteboardLogBtn.backgroundColor = btnBg;
+    self.pasteboardLogBtn.layer.cornerRadius = 6.0;
+    [self.pasteboardLogBtn setTitle:@"Copy RVA Log" forState:UIControlStateNormal];
+    [self.pasteboardLogBtn setTitleColor:[UIColor colorWithRed:0.82 green:0.65 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    self.pasteboardLogBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
+    [self.pasteboardLogBtn addTarget:self action:@selector(copyLogToClipboard) forControlEvents:UIControlEventTouchUpInside];
+    [self.scanControlsView addSubview:self.pasteboardLogBtn];
 
     self.logHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.logHeaderLbl.text = @"RVA & TÊN CLASS RUNTIME";
