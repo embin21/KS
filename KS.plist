@@ -2,7 +2,7 @@
 {
     Filter = {
         Bundles = (
-            "com.funnysoft.langhaitac"
+            "com.OXSGames.ArenaBlast"
         );
     };
 }
