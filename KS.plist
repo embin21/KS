@@ -2,7 +2,7 @@
 {
     Filter = {
         Bundles = (
-            "com.g4m.hocvienninja"
+            "com.guanyang.monsterlegendm"
         );
     };
 }
