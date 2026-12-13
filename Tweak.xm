@@ -484,15 +484,15 @@ static void IpkScanImageRuntime(uint32_t imageIndex, NSMutableString *logOut, in
 
             Class cls = objc_getClass(cname);
             IMP impPtr = cls ? class_getMethodImplementation(cls, @selector(description)) : NULL;
-            uint64_t rva = 0;
-            uintptr_t rtAddr = (uintptr_t)impPtr;
-            if (rtAddr > effBase && tSize > 0 && (rtAddr - effBase) < tSize) {
-                rva = (uint64_t)(rtAddr - effBase);
-            } else if (cls) {
-                rva = (((uintptr_t)(__bridge void *)cls) > effBase && tSize > 0 && (((uintptr_t)(__bridge void *)cls) - effBase) < tSize)
-                    ? (uint64_t)(((uintptr_t)(__bridge void *)cls) - effBase)
-                    : (uint64_t)(((uintptr_t)(__bridge void *)cls) & 0xFFFFFFULL);
-            }
+          uint64_t rva = 0;
+uintptr_t rtAddr = (uintptr_t)impPtr;
+if (rtAddr > effBase && tSize > 0 && (rtAddr - effBase) < tSize) {
+    rva = (uint64_t)(rtAddr - effBase);
+} else if (cls) {
+    NSString *clsAddrStr = [NSString stringWithFormat:@"%p", cls];
+    unsigned long long parsed = strtoull([clsAddrStr UTF8String] ?: "0", NULL, 16);
+    rva = (uint64_t)(parsed & 0xFFFFFFULL);
+}
 
             if (IpkIsPlayerRelated(cname) && espOut.count < 8) {
                 IpkEspEntity *ent = [[IpkEspEntity alloc] init];
@@ -854,7 +854,7 @@ static UIImage *IpkCyberIconPng(void) {
 @property (nonatomic, strong) UIButton *runScanBtn;
 @property (nonatomic, strong) UILabel *spawnedHeaderLbl;
 @property (nonatomic, strong) UIScrollView *spawnedButtonsScroll;
-@property (nonatomic, strong) UIButton *copyLogBtn;
+@property (nonatomic, strong) UIButton *pasteboardLogBtn;
 @property (nonatomic, strong) UILabel *logHeaderLbl;
 @property (nonatomic, strong) UITextView *rvaLogView;
 
