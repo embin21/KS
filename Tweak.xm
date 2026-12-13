@@ -8,6 +8,7 @@
 #import <string.h>
 #import <stdint.h>
 #import <stdbool.h>
+#import <ctype.h>
 #import <sys/utsname.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -50,9 +51,10 @@ static inline void LHTMod_MSHookFunctionFallback(void *symbol, void *replace, vo
 
 typedef NS_ENUM(NSInteger, LhtFilterMode) {
     LhtFilterAll = 0,
+    LhtFilterFPS,
+    LhtFilterRPGMMO,
     LhtFilterCombatSkill,
-    LhtFilterStatMove,
-    LhtFilterWorldEntity
+    LhtFilterStatMove
 };
 
 @interface DiscoveredFpsTarget : NSObject
@@ -78,8 +80,8 @@ static int g_foundMetaCount = 0;
 static int g_foundScriptCount = 0;
 static int g_hookedOffsetCount = 0;
 
-static NSString *g_runtimeReportStr = @"Làng Hải Tặc • Sẵn sàng quét Runtime & đẻ nút";
-static NSString *g_rvaLogStr = @"Bấm [Quét & Hook] để quét module game, Obj-C/RVA và tài nguyên game...";
+static NSString *g_runtimeReportStr = @"Multi-Game Scanner (FPS & RPG/MMO) • Sẵn sàng quét";
+static NSString *g_rvaLogStr = @"Bấm [Quét & Hook] để quét module game, Obj-C/RVA, metadata & tài nguyên...";
 static NSMutableArray<DiscoveredFpsTarget *> *g_dynamicTargets = nil;
 
 __attribute__((unused))
@@ -143,7 +145,7 @@ static NSString *ResetGuestAccountData(void) {
 }
 
 // ============================================================================
-// 2. BỘ LỌC TÊN HÀM / CLASS CHO LÀNG HẢI TẶC (FUNNYSOFT)
+// 2. BỘ LỌC TÊN HÀM / CLASS CHO FPS & RPG/MMO
 // ============================================================================
 __attribute__((unused))
 static BOOL ContainsKeywordToken(const char *haystack, const char *needle) {
@@ -182,6 +184,44 @@ static BOOL IsNoisySystemSymbol(const char *s) {
 }
 
 __attribute__((unused))
+static BOOL MatchesFPSKeywords(const char *str) {
+    return (
+        strcasestr(str, "aim") || strcasestr(str, "recoil") || strcasestr(str, "spread") ||
+        strcasestr(str, "sway") || strcasestr(str, "bullet") || strcasestr(str, "ammo") ||
+        strcasestr(str, "reload") || strcasestr(str, "weapon") || strcasestr(str, "sniper") ||
+        strcasestr(str, "scope") || strcasestr(str, "crosshair") || strcasestr(str, "hitscan") ||
+        strcasestr(str, "raycast") || strcasestr(str, "headshot") || strcasestr(str, "shoot") ||
+        strcasestr(str, "camera") || strcasestr(str, "radar") ||
+        ContainsKeywordToken(str, "gun") || ContainsKeywordToken(str, "mag") ||
+        ContainsKeywordToken(str, "fov") || ContainsKeywordToken(str, "fps") ||
+        ContainsKeywordToken(str, "esp") || ContainsKeywordToken(str, "fire")
+    );
+}
+
+__attribute__((unused))
+static BOOL MatchesRPGMMOKeywords(const char *str) {
+    return (
+        strcasestr(str, "quest") || strcasestr(str, "mission") || strcasestr(str, "dungeon") ||
+        strcasestr(str, "raid") || strcasestr(str, "instance") || strcasestr(str, "boss") ||
+        strcasestr(str, "monster") || strcasestr(str, "mount") || strcasestr(str, "companion") ||
+        strcasestr(str, "guild") || strcasestr(str, "party") || strcasestr(str, "arena") ||
+        strcasestr(str, "skill") || strcasestr(str, "talent") || strcasestr(str, "spell") ||
+        strcasestr(str, "mana") || strcasestr(str, "stamina") || strcasestr(str, "health") ||
+        strcasestr(str, "buff") || strcasestr(str, "debuff") || strcasestr(str, "stat") ||
+        strcasestr(str, "attr") || strcasestr(str, "level") || strcasestr(str, "equip") ||
+        strcasestr(str, "inventory") || strcasestr(str, "item") || strcasestr(str, "loot") ||
+        strcasestr(str, "craft") || strcasestr(str, "trade") || strcasestr(str, "auction") ||
+        strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "role") ||
+        ContainsKeywordToken(str, "rpg") || ContainsKeywordToken(str, "mmo") ||
+        ContainsKeywordToken(str, "mob") || ContainsKeywordToken(str, "npc") ||
+        ContainsKeywordToken(str, "pet") || ContainsKeywordToken(str, "clan") ||
+        ContainsKeywordToken(str, "pvp") || ContainsKeywordToken(str, "mp") ||
+        ContainsKeywordToken(str, "hp") || ContainsKeywordToken(str, "exp") ||
+        ContainsKeywordToken(str, "bag") || ContainsKeywordToken(str, "drop")
+    );
+}
+
+__attribute__((unused))
 static BOOL MatchesLhtFeature(const char *str) {
     if (!str || str[0] == '\0') return NO;
     if (IsNoisySystemSymbol(str)) return NO;
@@ -189,66 +229,80 @@ static BOOL MatchesLhtFeature(const char *str) {
     size_t len = strlen(str);
     if (len < 3 || len > 160) return NO;
 
-    if (g_lhtFilter == LhtFilterCombatSkill) {
+    if (g_lhtFilter == LhtFilterFPS) {
+        return MatchesFPSKeywords(str);
+    } else if (g_lhtFilter == LhtFilterRPGMMO) {
+        return MatchesRPGMMOKeywords(str);
+    } else if (g_lhtFilter == LhtFilterCombatSkill) {
         return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
                 ContainsKeywordToken(str, "dmg") || strcasestr(str, "crit") || ContainsKeywordToken(str, "hit") ||
                 strcasestr(str, "fight") || strcasestr(str, "battle") || strcasestr(str, "combo") ||
-                ContainsKeywordToken(str, "cd") || strcasestr(str, "cooldown") || ContainsKeywordToken(str, "atk"));
+                ContainsKeywordToken(str, "cd") || strcasestr(str, "cooldown") || ContainsKeywordToken(str, "atk") ||
+                strcasestr(str, "weapon") || strcasestr(str, "bullet") || strcasestr(str, "shoot"));
     } else if (g_lhtFilter == LhtFilterStatMove) {
         return (ContainsKeywordToken(str, "hp") || ContainsKeywordToken(str, "mp") || strcasestr(str, "health") ||
-                strcasestr(str, "speed") || strcasestr(str, "move") || ContainsKeywordToken(str, "pos") ||
-                strcasestr(str, "position") || strcasestr(str, "stat") || strcasestr(str, "attr") ||
-                strcasestr(str, "level") || ContainsKeywordToken(str, "exp") || ContainsKeywordToken(str, "spd"));
-    } else if (g_lhtFilter == LhtFilterWorldEntity) {
-        return (strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "boss") ||
-                ContainsKeywordToken(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "fruit") ||
-                strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "actor") ||
-                strcasestr(str, "role") || ContainsKeywordToken(str, "npc") || strcasestr(str, "monster"));
+                strcasestr(str, "mana") || strcasestr(str, "stamina") || strcasestr(str, "speed") ||
+                strcasestr(str, "move") || ContainsKeywordToken(str, "pos") || strcasestr(str, "position") ||
+                strcasestr(str, "stat") || strcasestr(str, "attr") || strcasestr(str, "level") ||
+                ContainsKeywordToken(str, "exp") || ContainsKeywordToken(str, "spd"));
     }
 
-    return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
-            ContainsKeywordToken(str, "dmg") || strcasestr(str, "crit") || ContainsKeywordToken(str, "hp") ||
-            ContainsKeywordToken(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "move") ||
-            ContainsKeywordToken(str, "pos") || strcasestr(str, "player") || strcasestr(str, "enemy") ||
-            strcasestr(str, "boss") || ContainsKeywordToken(str, "pet") || strcasestr(str, "ship") ||
-            strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role") ||
-            strcasestr(str, "pirate") || ContainsKeywordToken(str, "sea") || ContainsKeywordToken(str, "map") ||
-            ContainsKeywordToken(str, "bag") || strcasestr(str, "guild") || strcasestr(str, "game") ||
-            strcasestr(str, "logic") || strcasestr(str, "unit") || strcasestr(str, "state"));
+    return MatchesFPSKeywords(str) || MatchesRPGMMOKeywords(str) ||
+           strcasestr(str, "damage") || ContainsKeywordToken(str, "dmg") ||
+           strcasestr(str, "speed") || strcasestr(str, "move") || ContainsKeywordToken(str, "pos");
 }
 
 __attribute__((unused))
 static NSString *InferFunctionalPrefix(const char *rawName) {
     if (!rawName || rawName[0] == '\0') return @"Func";
-    if (strcasestr(rawName, "skill") || ContainsKeywordToken(rawName, "cd") || strcasestr(rawName, "cooldown")) {
-        return @"Skill/CD";
+
+    if (strcasestr(rawName, "aim") || strcasestr(rawName, "recoil") || strcasestr(rawName, "spread") ||
+        strcasestr(rawName, "headshot") || strcasestr(rawName, "raycast") || strcasestr(rawName, "hitscan")) {
+        return @"FPS/Aim";
+    }
+    if (strcasestr(rawName, "weapon") || ContainsKeywordToken(rawName, "gun") || strcasestr(rawName, "bullet") ||
+        strcasestr(rawName, "ammo") || strcasestr(rawName, "reload") || strcasestr(rawName, "shoot")) {
+        return @"FPS/Gun";
+    }
+    if (strcasestr(rawName, "scope") || ContainsKeywordToken(rawName, "fov") || strcasestr(rawName, "camera") ||
+        strcasestr(rawName, "radar") || ContainsKeywordToken(rawName, "esp")) {
+        return @"FPS/View";
+    }
+
+    if (strcasestr(rawName, "skill") || strcasestr(rawName, "spell") || strcasestr(rawName, "talent") ||
+        ContainsKeywordToken(rawName, "cd") || strcasestr(rawName, "cooldown")) {
+        return @"RPG/Skill";
     }
     if (strcasestr(rawName, "damage") || ContainsKeywordToken(rawName, "dmg") || strcasestr(rawName, "crit") ||
-        strcasestr(rawName, "attack") || ContainsKeywordToken(rawName, "atk") || strcasestr(rawName, "fight") ||
-        strcasestr(rawName, "battle")) {
+        strcasestr(rawName, "attack") || ContainsKeywordToken(rawName, "atk")) {
         return @"Dame/Hit";
     }
     if (ContainsKeywordToken(rawName, "hp") || ContainsKeywordToken(rawName, "mp") || strcasestr(rawName, "health") ||
-        strcasestr(rawName, "stat") || strcasestr(rawName, "attr") || strcasestr(rawName, "level") ||
-        ContainsKeywordToken(rawName, "exp")) {
-        return @"HP/Stat";
+        strcasestr(rawName, "mana") || strcasestr(rawName, "stamina") || strcasestr(rawName, "stat") ||
+        strcasestr(rawName, "level") || ContainsKeywordToken(rawName, "exp")) {
+        return @"RPG/Stat";
     }
     if (strcasestr(rawName, "speed") || ContainsKeywordToken(rawName, "spd") || strcasestr(rawName, "move") ||
         ContainsKeywordToken(rawName, "pos") || strcasestr(rawName, "position")) {
         return @"Tốc/Pos";
     }
-    if (strcasestr(rawName, "boss") || strcasestr(rawName, "enemy") || strcasestr(rawName, "monster") ||
-        ContainsKeywordToken(rawName, "pet") || strcasestr(rawName, "player") || ContainsKeywordToken(rawName, "npc") ||
-        strcasestr(rawName, "role") || strcasestr(rawName, "unit")) {
-        return @"Entity";
+    if (strcasestr(rawName, "boss") || strcasestr(rawName, "raid") || strcasestr(rawName, "dungeon") ||
+        strcasestr(rawName, "monster") || ContainsKeywordToken(rawName, "mob") ||
+        ContainsKeywordToken(rawName, "npc") || ContainsKeywordToken(rawName, "pet") ||
+        strcasestr(rawName, "mount") || strcasestr(rawName, "guild") || strcasestr(rawName, "party")) {
+        return @"MMO/World";
     }
-    if (strcasestr(rawName, "item") || ContainsKeywordToken(rawName, "bag") || strcasestr(rawName, "quest") ||
-        ContainsKeywordToken(rawName, "map") || strcasestr(rawName, "ship") || strcasestr(rawName, "fruit")) {
-        return @"Đồ/Map";
+    if (strcasestr(rawName, "item") || strcasestr(rawName, "equip") || strcasestr(rawName, "inventory") ||
+        ContainsKeywordToken(rawName, "bag") || strcasestr(rawName, "quest") || strcasestr(rawName, "loot") ||
+        strcasestr(rawName, "trade") || strcasestr(rawName, "auction")) {
+        return @"MMO/Đồ";
     }
-    return @"LHT";
+    return @"Mod";
 }
 
+// ============================================================================
+// 3. PHÁT HIỆN MODULE & TÍNH BASE ADDRESS
+// ============================================================================
 __attribute__((unused))
 static NSString *ShortModuleNameFromPath(const char *path, NSString *fallback) {
     if (!path) return fallback;
@@ -350,13 +404,13 @@ static uintptr_t DetectGameBase(void) {
     }
 
     const char *chosenName = _dyld_get_image_name((uint32_t)chosenIdx);
-    g_baseNameStr = ShortModuleNameFromPath(chosenName, @"LANGHAITAC");
+    g_baseNameStr = ShortModuleNameFromPath(chosenName, @"GAME");
     g_baseImageIndex = chosenIdx;
     return ComputeEffectiveBase((uint32_t)chosenIdx);
 }
 
 // ============================================================================
-// 3. TỰ ĐỘNG HOOK OFFSET & ĐẺ NÚT CHỨC NĂNG
+// 4. TỰ ĐỘNG HOOK OFFSET & ĐẺ NÚT CHỨC NĂNG
 // ============================================================================
 static void *g_autoHookOrigPtr = NULL;
 
@@ -405,7 +459,7 @@ static NSString *MakeShortButtonTitle(const char *rawName, NSInteger index) {
 }
 
 // ============================================================================
-// 4. QUÉT RUNTIME RVA, OBJ-C CLASSES, MODULES & SCRIPTS / ASSETS
+// 5. QUÉT MODULE, RVA, OBJ-C, METADATA & SCRIPTS / ASSETS
 // ============================================================================
 __attribute__((unused))
 static void ScanLoadedAppModules(NSMutableString *logOut) {
@@ -538,7 +592,7 @@ static void ScanSingleImageSymbolsAndClasses(uint32_t imageIndex, BOOL allowAnyN
 __attribute__((unused))
 static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHits) {
     int hits = 0;
-    [logOut appendString:@"[RVA & HÀM LÀNG HẢI TẶC]\n"];
+    [logOut appendString:@"[RVA & HÀM FPS / RPG-MMO]\n"];
 
     if (g_baseImageIndex >= 0) {
         ScanSingleImageSymbolsAndClasses((uint32_t)g_baseImageIndex, NO, logOut, &hits);
@@ -555,7 +609,7 @@ static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHit
     }
 
     if (hits == 0) {
-        [logOut appendString:@"  (Không có symbol/class logic khớp bộ lọc ở module chính hoặc KS.dylib)\n"];
+        [logOut appendString:@"  (Không có symbol/class khớp bộ lọc hiện tại)\n"];
     }
     *outRvaHits = hits;
 }
@@ -699,7 +753,7 @@ static void RunLhtAutoDiscovery(void) {
     g_hookedOffsetCount = 0;
 
     NSMutableString *logBuilder = [NSMutableString string];
-    [logBuilder appendFormat:@"=== LÀNG HẢI TẶC SCANNER ===\nModule: %@ (#%d) | Base: 0x%lx | Size: 0x%llx\nAutoHook: %s\n\n",
+    [logBuilder appendFormat:@"=== FPS & RPG/MMO SCANNER ===\nModule: %@ (#%d) | Base: 0x%lx | Size: 0x%llx\nAutoHook: %s\n\n",
      g_baseNameStr,
      g_baseImageIndex,
      (unsigned long)g_base,
@@ -732,7 +786,7 @@ static void RunLhtAutoDiscovery(void) {
 }
 
 // ============================================================================
-// 5. THÔNG TIN THIẾT BỊ, BUNDLE & PHIÊN BẢN GAME
+// 6. THÔNG TIN THIẾT BỊ, BUNDLE & PHIÊN BẢN GAME
 // ============================================================================
 __attribute__((unused))
 static NSString *CurrentDeviceModel(void) {
@@ -747,7 +801,7 @@ __attribute__((unused))
 static NSString *CurrentBundleInfo(void) {
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"unknown.bundle";
-    NSString *appName = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"Làng Hải Tặc");
+    NSString *appName = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"Game Mod");
     return [NSString stringWithFormat:@"%@\n%@", appName, bundleId];
 }
 
@@ -762,7 +816,7 @@ static NSString *CurrentGameVersion(void) {
 __attribute__((unused))
 static NSString *CurrentGameTitle(void) {
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
-    NSString *title = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"LANGHAITAC");
+    NSString *title = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"GAME MOD");
     return [title uppercaseString];
 }
 
@@ -798,7 +852,7 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 // ============================================================================
-// 6. GIAO DIỆN MENU + TỰ ĐỘNG SINH NÚT CHỨC NĂNG + RESET KHÁCH
+// 7. GIAO DIỆN MENU + TỰ ĐỘNG SINH NÚT CHỨC NĂNG + RESET KHÁCH
 // ============================================================================
 @interface EmptyModRootVC : UIViewController @end
 @implementation EmptyModRootVC
@@ -1136,17 +1190,18 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 - (void)cycleLhtFilter {
-    g_lhtFilter = (LhtFilterMode)((g_lhtFilter + 1) % 4);
+    g_lhtFilter = (LhtFilterMode)((g_lhtFilter + 1) % 5);
     NSString *title = @"Lọc: All";
-    if (g_lhtFilter == LhtFilterCombatSkill) title = @"Lọc: Skill/Dmg";
+    if (g_lhtFilter == LhtFilterFPS) title = @"Lọc: FPS";
+    else if (g_lhtFilter == LhtFilterRPGMMO) title = @"Lọc: RPG/MMO";
+    else if (g_lhtFilter == LhtFilterCombatSkill) title = @"Lọc: Skill/Dmg";
     else if (g_lhtFilter == LhtFilterStatMove) title = @"Lọc: HP/Pos";
-    else if (g_lhtFilter == LhtFilterWorldEntity) title = @"Lọc: Boss/Pet";
     [self.filterBtn setTitle:title forState:UIControlStateNormal];
     [self triggerAutoFind];
 }
 
 - (void)triggerAutoFind {
-    self.rvaLogTextView.text = @"Đang quét module game, KS.dylib, Obj-C/RVA & tài nguyên...";
+    self.rvaLogTextView.text = @"Đang quét module game, FPS/RPG-MMO, Obj-C/RVA & tài nguyên...";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         RunLhtAutoDiscovery();
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1177,7 +1232,7 @@ static UIImage *HomeTabPngIcon(void) {
 @end
 
 // ============================================================================
-// 7. KHỞI TẠO
+// 8. KHỞI TẠO
 // ============================================================================
 %ctor {
     @autoreleasepool {
