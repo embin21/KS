@@ -93,8 +93,54 @@ static NSMutableArray<IpkMatchActor *> *IpkMatchActorsList(void) {
 }
 
 // ============================================================================
-// 2. KIỂM TRA VÙNG NHỚ & THỰC THI MSHOOKFUNCTION CHO 5 NÚT
+// 2. ICON PNG TĨNH (KHÔNG RGB) & KIỂM TRA VÙNG NHỚ / HOOK 5 NÚT
 // ============================================================================
+__attribute__((unused))
+static UIImage *IpkCyberIconPng(void) {
+    NSString *customPath = [[NSBundle mainBundle] pathForResource:@"mod_icon" ofType:@"png"];
+    if (customPath && [[NSFileManager defaultManager] fileExistsAtPath:customPath]) {
+        UIImage *loaded = [UIImage imageWithContentsOfFile:customPath];
+        if (loaded) {
+            return [loaded imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        }
+    }
+
+    CGSize size = CGSizeMake(36, 36);
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+
+    UIBezierPath *hex = [UIBezierPath bezierPath];
+    [hex moveToPoint:CGPointMake(18, 3)];
+    [hex addLineToPoint:CGPointMake(31, 10.5)];
+    [hex addLineToPoint:CGPointMake(31, 25.5)];
+    [hex addLineToPoint:CGPointMake(18, 33)];
+    [hex addLineToPoint:CGPointMake(5, 25.5)];
+    [hex addLineToPoint:CGPointMake(5, 10.5)];
+    [hex closePath];
+
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.14 green:0.08 blue:0.26 alpha:0.95].CGColor);
+    [hex fill];
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:0.68 green:0.38 blue:1.0 alpha:1.0].CGColor);
+    CGContextSetLineWidth(ctx, 1.8);
+    [hex stroke];
+
+    UIBezierPath *blade = [UIBezierPath bezierPath];
+    [blade moveToPoint:CGPointMake(20.5, 7)];
+    [blade addLineToPoint:CGPointMake(10.5, 19.5)];
+    [blade addLineToPoint:CGPointMake(17.5, 19.5)];
+    [blade addLineToPoint:CGPointMake(15.5, 29)];
+    [blade addLineToPoint:CGPointMake(25.5, 16.5)];
+    [blade addLineToPoint:CGPointMake(18.5, 16.5)];
+    [blade closePath];
+
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.32 green:0.88 blue:1.0 alpha:1.0].CGColor);
+    [blade fill];
+
+    UIImage *pngDataImg = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return [pngDataImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
 __attribute__((unused))
 static uint64_t IpkImageTextSize(uint32_t imageIndex, uint64_t *outTextVmAddr) {
     const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(imageIndex);
@@ -504,7 +550,7 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 @property (nonatomic, strong) UIView *funcLeftCol;
 @property (nonatomic, strong) UIView *funcRightCol;
 @property (nonatomic, strong) UIButton *hookAllBtn;
-@property (nonatomic, strong) UIButton *fiveButtons[5];
+@property (nonatomic, strong) NSMutableArray<UIButton *> *fiveButtons;
 @property (nonatomic, strong) UIButton *circleToggleBtn;
 @property (nonatomic, strong) UILabel *circleRadiusLbl;
 @property (nonatomic, strong) UISlider *circleRadiusSlider;
@@ -598,8 +644,8 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 
     CGFloat btnH = 21.0;
     CGFloat btnGap = 3.0;
-    for (int i = 0; i < 5; i++) {
-        self.fiveButtons[i].frame = CGRectMake(6, 30.0 + i * (btnH + btnGap), lw - 12, btnH);
+    for (int i = 0; i < 5 && i < (int)self.fiveButtons.count; i++) {
+        self.fiveButtons[(NSUInteger)i].frame = CGRectMake(6, 30.0 + i * (btnH + btnGap), lw - 12, btnH);
     }
 
     CGFloat circleY = 30.0 + 5 * (btnH + btnGap) + 3.0;
@@ -657,9 +703,8 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     self.fabBtn.layer.cornerRadius = 22.0;
     self.fabBtn.layer.borderWidth = 1.6;
     self.fabBtn.layer.borderColor = violet.CGColor;
-    [self.fabBtn setTitle:@"IPK" forState:UIControlStateNormal];
-    [self.fabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.fabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    self.fabBtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    [self.fabBtn setImage:IpkCyberIconPng() forState:UIControlStateNormal];
     [self.fabBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragFab:)];
@@ -741,6 +786,7 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     [self.hookAllBtn addTarget:self action:@selector(hookAllTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.funcLeftCol addSubview:self.hookAllBtn];
 
+    self.fiveButtons = [NSMutableArray arrayWithCapacity:5];
     for (int i = 0; i < 5; i++) {
         UIButton *b5 = [UIButton buttonWithType:UIButtonTypeSystem];
         b5.tag = 500 + i;
@@ -748,12 +794,12 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
         b5.layer.cornerRadius = 5.0;
         b5.layer.borderWidth = 1.0;
         b5.layer.borderColor = violet.CGColor;
-        [b5 setTitle:[NSString stringWithFormat:@"%s (OFF)", g_hookSlots[i].buttonTitle] forState:UIControlStateNormal];
+        [b5 setTitle:[NSString stringWithFormat:@"%s [OFF]", g_hookSlots[i].buttonTitle] forState:UIControlStateNormal];
         [b5 setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         b5.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
         [b5 addTarget:self action:@selector(fiveFeatureTapped:) forControlEvents:UIControlEventTouchUpInside];
         [self.funcLeftCol addSubview:b5];
-        self.fiveButtons[i] = b5;
+        [self.fiveButtons addObject:b5];
     }
 
     self.circleToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -816,17 +862,18 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 }
 
 - (void)syncFiveButtonsUI {
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 5 && i < (int)self.fiveButtons.count; i++) {
         IpkHookSlot *s = &g_hookSlots[i];
         NSString *stateStr = s->enabled ? @"ON" : @"OFF";
-        [self.fiveButtons[i] setTitle:[NSString stringWithFormat:@"%s [%s]", s->buttonTitle, stateStr]
-                              forState:UIControlStateNormal];
+        UIButton *btn = self.fiveButtons[(NSUInteger)i];
+        [btn setTitle:[NSString stringWithFormat:@"%s [%@]", s->buttonTitle, stateStr]
+             forState:UIControlStateNormal];
         if (s->enabled && s->hookedOk) {
-            self.fiveButtons[i].backgroundColor = [UIColor colorWithRed:0.12 green:0.42 blue:0.25 alpha:0.95];
+            btn.backgroundColor = [UIColor colorWithRed:0.12 green:0.42 blue:0.25 alpha:0.95];
         } else if (s->enabled && !s->hookedOk) {
-            self.fiveButtons[i].backgroundColor = [UIColor colorWithRed:0.52 green:0.16 blue:0.20 alpha:0.95];
+            btn.backgroundColor = [UIColor colorWithRed:0.52 green:0.16 blue:0.20 alpha:0.95];
         } else {
-            self.fiveButtons[i].backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.24 alpha:0.95];
+            btn.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.24 alpha:0.95];
         }
     }
     self.rightStatusTextView.text = g_hookStatusLog;
