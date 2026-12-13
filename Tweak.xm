@@ -22,7 +22,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-static inline void EmptyMod_MSHookFunctionFallback(void *symbol, void *replace, void **result) {
+static inline void LHTMod_MSHookFunctionFallback(void *symbol, void *replace, void **result) {
     typedef void (*MSHookFuncType)(void *, void *, void **);
     static MSHookFuncType fn = NULL;
     static dispatch_once_t once;
@@ -33,24 +33,24 @@ static inline void EmptyMod_MSHookFunctionFallback(void *symbol, void *replace, 
         fn(symbol, replace, result);
     }
 }
-#define MSHookFunction(symbol, replace, result) EmptyMod_MSHookFunctionFallback((void *)(symbol), (void *)(replace), (void **)(result))
+#define MSHookFunction(symbol, replace, result) LHTMod_MSHookFunctionFallback((void *)(symbol), (void *)(replace), (void **)(result))
 #ifdef __cplusplus
 }
 #endif
 #endif
 
 // ============================================================================
-// 0. CẤU HÌNH AN TOÀN (MẶC ĐỊNH KHÔNG GHI ĐÈ MÃ __TEXT TRÊN IOS SIDELOAD)
+// 0. CẤU HÌNH QUÉT & TỰ SINH NÚT (MẶC ĐỊNH AN TOÀN CHO IOS SIDELOAD)
 // ============================================================================
-#define ENABLE_AUTO_HOOK_OFFSETS 0 // Đổi thành 1 chỉ khi muốn thử tự hook offset tìm được
-#define MAX_FPS_LOG_ENTRIES 160
+#define ENABLE_AUTO_HOOK_OFFSETS 0 // Đổi sang 1 chỉ khi muốn thử tự hook offset trên bản test
+#define MAX_SCAN_LOG_ENTRIES 160
 #define MAX_DYNAMIC_MOD_BUTTONS 12
 
-typedef NS_ENUM(NSInteger, FpsFilterMode) {
-    FpsFilterAll = 0,
-    FpsFilterGunCombat,
-    FpsFilterSurvivePos,
-    FpsFilterEntities
+typedef NS_ENUM(NSInteger, LhtFilterMode) {
+    LhtFilterAll = 0,
+    LhtFilterCombatSkill,
+    LhtFilterStatMove,
+    LhtFilterWorldEntity
 };
 
 @interface DiscoveredFpsTarget : NSObject
@@ -70,18 +70,14 @@ static uint64_t g_textSize = 0;
 static int32_t g_baseImageIndex = -1;
 static NSString *g_baseNameStr = @"Chưa quét base";
 
-static BOOL g_scanSymtab   = YES;
-static BOOL g_scanMetadata = YES;
-static BOOL g_scanScripts  = YES;
-static FpsFilterMode g_fpsFilter = FpsFilterAll;
-
+static LhtFilterMode g_lhtFilter = LhtFilterAll;
 static int g_foundRvaCount = 0;
 static int g_foundMetaCount = 0;
 static int g_foundScriptCount = 0;
 static int g_hookedOffsetCount = 0;
 
-static NSString *g_runtimeReportStr = @"Sẵn sàng quét Runtime & tự sinh nút chức năng";
-static NSString *g_rvaLogStr = @"Bấm [Quét FPS] hoặc [Auto-Scan] để quét RVA, tự hook offset và đẻ nút chức năng...";
+static NSString *g_runtimeReportStr = @"Làng Hải Tặc • Sẵn sàng quét Runtime & đẻ nút";
+static NSString *g_rvaLogStr = @"Bấm [Quét & Hook] để quét RVA/tên hàm/script của Làng Hải Tặc và tự sinh nút...";
 static NSMutableArray<DiscoveredFpsTarget *> *g_dynamicTargets = nil;
 
 static NSMutableArray<DiscoveredFpsTarget *> *DynamicTargetList(void) {
@@ -92,48 +88,99 @@ static NSMutableArray<DiscoveredFpsTarget *> *DynamicTargetList(void) {
 }
 
 // ============================================================================
-// 1. BỘ LỌC TÊN HÀM / CLASS FPS & LOẠI BỎ SYMBOL NHIỄU
+// 1. RESET DỮ LIỆU TÀI KHOẢN KHÁCH CỤC BỘ
+// ============================================================================
+static NSString *ResetGuestAccountData(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSInteger clearedItems = 0;
+
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    if (bundleId.length > 0) {
+        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:bundleId];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        clearedItems++;
+    }
+
+    NSArray<id> *secClasses = @[(__bridge id)kSecClassGenericPassword, (__bridge id)kSecClassInternetPassword];
+    for (id secClass in secClasses) {
+        NSDictionary *query = @{ (__bridge id)kSecClass: secClass };
+        OSStatus status = SecItemDelete((__bridge CFDictionaryRef)query);
+        if (status == errSecSuccess || status == errSecItemNotFound) {
+            clearedItems++;
+        }
+    }
+
+    NSArray<NSString *> *searchDirs = @[
+        [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject] ?: @"",
+        NSTemporaryDirectory() ?: @""
+    ];
+
+    for (NSString *dir in searchDirs) {
+        if (dir.length == 0 || ![fm fileExistsAtPath:dir]) continue;
+        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:dir error:nil];
+        for (NSString *entry in entries) {
+            NSString *lower = [entry lowercaseString];
+            if ([lower containsString:@"guest"] ||
+                [lower containsString:@"account"] ||
+                [lower containsString:@"auth"] ||
+                [lower containsString:@"login"] ||
+                [lower containsString:@"session"] ||
+                [lower containsString:@"user"] ||
+                [lower containsString:@"fns"]) {
+                NSString *fullPath = [dir stringByAppendingPathComponent:entry];
+                if ([fm removeItemAtPath:fullPath error:nil]) {
+                    clearedItems++;
+                }
+            }
+        }
+    }
+
+    return [NSString stringWithFormat:@"Đã dọn %ld mục dữ liệu khách cục bộ. Hãy thoát hẳn game rồi mở lại để đăng nhập khách mới.", (long)clearedItems];
+}
+
+// ============================================================================
+// 2. BỘ LỌC TÊN HÀM / CLASS CHO LÀNG HẢI TẶC (FUNNYSOFT)
 // ============================================================================
 static BOOL IsNoisySystemSymbol(const char *s) {
     if (!s || s[0] == '\0') return YES;
     if (strncmp(s, "__ZTI", 5) == 0 || strncmp(s, "__ZTS", 5) == 0 || strncmp(s, "__ZTV", 5) == 0 ||
         strncmp(s, "___ZTI", 6) == 0 || strncmp(s, "___ZTS", 6) == 0 || strncmp(s, "___ZTV", 6) == 0) return YES;
     if (strcasestr(s, "webrtc") != NULL || strcasestr(s, "std::__1") != NULL ||
-        strcasestr(s, "char_traits") != NULL || strcasestr(s, "intelligibility") != NULL ||
-        strcasestr(s, "BlockCache") != NULL || strcasestr(s, "PushResampler") != NULL) return YES;
+        strcasestr(s, "char_traits") != NULL || strcasestr(s, "BlockCache") != NULL ||
+        strcasestr(s, "PushResampler") != NULL) return YES;
     return NO;
 }
 
-static BOOL MatchesFpsFeature(const char *str) {
+static BOOL MatchesLhtFeature(const char *str) {
     if (!str || str[0] == '\0') return NO;
     if (IsNoisySystemSymbol(str)) return NO;
 
     size_t len = strlen(str);
     if (len < 3 || len > 140) return NO;
 
-    if (g_fpsFilter == FpsFilterGunCombat) {
-        return (strcasestr(str, "shoot") || strcasestr(str, "fire") || strcasestr(str, "bullet") ||
-                strcasestr(str, "ammo") || strcasestr(str, "reload") || strcasestr(str, "recoil") ||
-                strcasestr(str, "spread") || strcasestr(str, "damage") || strcasestr(str, "dmg") ||
-                strcasestr(str, "hit") || strcasestr(str, "kill") || strcasestr(str, "attack"));
-    } else if (g_fpsFilter == FpsFilterSurvivePos) {
-        return (strcasestr(str, "health") || strcasestr(str, "hp") || strcasestr(str, "armor") ||
-                strcasestr(str, "shield") || strcasestr(str, "aim") || strcasestr(str, "fov") ||
-                strcasestr(str, "move") || strcasestr(str, "speed") || strcasestr(str, "position") ||
-                strcasestr(str, "pos") || strcasestr(str, "jump") || strcasestr(str, "crouch"));
-    } else if (g_fpsFilter == FpsFilterEntities) {
-        return (strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "bot") ||
-                strcasestr(str, "weapon") || strcasestr(str, "gun") || strcasestr(str, "rifle") ||
-                strcasestr(str, "character") || strcasestr(str, "controller") || strcasestr(str, "manager"));
+    if (g_lhtFilter == LhtFilterCombatSkill) {
+        return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
+                strcasestr(str, "dmg") || strcasestr(str, "crit") || strcasestr(str, "hit") ||
+                strcasestr(str, "fight") || strcasestr(str, "battle") || strcasestr(str, "combo") ||
+                strcasestr(str, "cd") || strcasestr(str, "cooldown"));
+    } else if (g_lhtFilter == LhtFilterStatMove) {
+        return (strcasestr(str, "hp") || strcasestr(str, "mp") || strcasestr(str, "health") ||
+                strcasestr(str, "speed") || strcasestr(str, "move") || strcasestr(str, "pos") ||
+                strcasestr(str, "position") || strcasestr(str, "stat") || strcasestr(str, "attr") ||
+                strcasestr(str, "level") || strcasestr(str, "exp"));
+    } else if (g_lhtFilter == LhtFilterWorldEntity) {
+        return (strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "boss") ||
+                strcasestr(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "fruit") ||
+                strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "actor") ||
+                strcasestr(str, "role") || strcasestr(str, "npc"));
     }
 
-    return (strcasestr(str, "shoot") || strcasestr(str, "fire") || strcasestr(str, "bullet") ||
-            strcasestr(str, "ammo") || strcasestr(str, "reload") || strcasestr(str, "recoil") ||
-            strcasestr(str, "aim") || strcasestr(str, "fov") || strcasestr(str, "health") ||
-            strcasestr(str, "armor") || strcasestr(str, "shield") || strcasestr(str, "damage") ||
-            strcasestr(str, "hit") || strcasestr(str, "weapon") || strcasestr(str, "gun") ||
-            strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "bot") ||
-            strcasestr(str, "move") || strcasestr(str, "speed"));
+    return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
+            strcasestr(str, "dmg") || strcasestr(str, "crit") || strcasestr(str, "hp") ||
+            strcasestr(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "move") ||
+            strcasestr(str, "pos") || strcasestr(str, "player") || strcasestr(str, "enemy") ||
+            strcasestr(str, "boss") || strcasestr(str, "pet") || strcasestr(str, "ship") ||
+            strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role"));
 }
 
 static NSString *ShortModuleNameFromPath(const char *path, NSString *fallback) {
@@ -171,24 +218,27 @@ static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
 static uintptr_t DetectGameBase(void) {
     uint32_t count = _dyld_image_count();
     int32_t chosenIdx = 0;
+    NSString *bundleExe = [[NSBundle mainBundle] executablePath];
+    NSString *exeName = bundleExe ? [bundleExe lastPathComponent] : nil;
 
     for (uint32_t i = 0; i < count; i++) {
         const char *name = _dyld_get_image_name(i);
         if (!name) continue;
-        if (strstr(name, "UnityFramework") || strcasestr(name, "conch")) {
+        if (strstr(name, "UnityFramework") || strcasestr(name, "conch") ||
+            (exeName.length > 0 && strcasestr(name, [exeName UTF8String]) != NULL)) {
             chosenIdx = (int32_t)i;
             break;
         }
     }
 
     const char *chosenName = _dyld_get_image_name((uint32_t)chosenIdx);
-    g_baseNameStr = ShortModuleNameFromPath(chosenName, @"Game");
+    g_baseNameStr = ShortModuleNameFromPath(chosenName, @"Làng Hải Tặc");
     g_baseImageIndex = chosenIdx;
     return ComputeEffectiveBase((uint32_t)chosenIdx);
 }
 
 // ============================================================================
-// 2. TỰ ĐỘNG HOOK OFFSET TÌM ĐƯỢC (AN TOÀN THEO CỜ ENABLE_AUTO_HOOK_OFFSETS)
+// 3. TỰ ĐỘNG HOOK OFFSET & ĐẺ NÚT CHỨC NĂNG
 // ============================================================================
 static void *g_autoHookOrigPtr = NULL;
 static void AutoOffsetTrampolineHook(void *a0, void *a1, void *a2, void *a3) {
@@ -200,15 +250,15 @@ static void AutoOffsetTrampolineHook(void *a0, void *a1, void *a2, void *a3) {
 }
 
 static BOOL TryAutoHookTarget(DiscoveredFpsTarget *target) {
-    if (!target || target->runtimeAddr == 0) return NO;
-    if (target->hookApplied) return YES;
+    if (!target || target.runtimeAddr == 0) return NO;
+    if (target.hookApplied) return YES;
 
 #if ENABLE_AUTO_HOOK_OFFSETS
     void *origOut = NULL;
-    MSHookFunction((void *)target->runtimeAddr, (void *)AutoOffsetTrampolineHook, (void **)&origOut);
+    MSHookFunction((void *)target.runtimeAddr, (void *)AutoOffsetTrampolineHook, (void **)&origOut);
     if (origOut != NULL) {
         g_autoHookOrigPtr = origOut;
-        target->hookApplied = YES;
+        target.hookApplied = YES;
         g_hookedOffsetCount++;
         return YES;
     }
@@ -218,11 +268,11 @@ static BOOL TryAutoHookTarget(DiscoveredFpsTarget *target) {
 
 static NSString *MakeShortButtonTitle(const char *rawName, NSInteger index) {
     if (!rawName || rawName[0] == '\0') {
-        return [NSString stringWithFormat:@"FN #%ld", (long)(index + 1)];
+        return [NSString stringWithFormat:@"LHT #%ld", (long)(index + 1)];
     }
     const char *p = rawName;
     while (*p == '_') p++;
-    NSString *full = [NSString stringWithUTF8String:p] ?: [NSString stringWithFormat:@"FN_%ld", (long)(index + 1)];
+    NSString *full = [NSString stringWithUTF8String:p] ?: [NSString stringWithFormat:@"LHT_%ld", (long)(index + 1)];
     NSArray<NSString *> *parts = [full componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@":."]];
     NSString *candidate = parts.lastObject ?: full;
     if (candidate.length > 14) {
@@ -232,9 +282,9 @@ static NSString *MakeShortButtonTitle(const char *rawName, NSInteger index) {
 }
 
 // ============================================================================
-// 3. QUÉT RUNTIME RVA + TỰ ĐỘNG ĐẺ TARGET CHỨC NĂNG
+// 4. QUÉT RUNTIME RVA, METADATA & SCRIPTS
 // ============================================================================
-static void ScanFpsSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHits) {
+static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHits) {
     if (g_baseImageIndex < 0) return;
 
     const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header((uint32_t)g_baseImageIndex);
@@ -267,14 +317,14 @@ static void ScanFpsSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHit
     const char *strtab = (const char *)(linkeditBase + symtab->stroff);
 
     int hits = 0;
-    [logOut appendString:@"[RVA & TỰ HOOK OFFSET]\n"];
-    for (uint32_t s = 0; s < symtab->nsyms && hits < (MAX_FPS_LOG_ENTRIES / 2); s++) {
+    [logOut appendString:@"[RVA & HÀM LÀNG HẢI TẶC]\n"];
+    for (uint32_t s = 0; s < symtab->nsyms && hits < (MAX_SCAN_LOG_ENTRIES / 2); s++) {
         uint32_t strx = syms[s].n_un.n_strx;
         if (strx == 0 || strx >= symtab->strsize) continue;
         if ((syms[s].n_type & N_TYPE) != N_SECT || syms[s].n_value == 0) continue;
 
         const char *rawName = strtab + strx;
-        if (MatchesFpsFeature(rawName)) {
+        if (MatchesLhtFeature(rawName)) {
             uint64_t rva = (syms[s].n_value >= textSeg->vmaddr) ? (syms[s].n_value - textSeg->vmaddr) : 0;
             uintptr_t runtimeAddr = (uintptr_t)((intptr_t)syms[s].n_value + slide);
             if (rva > 0) {
@@ -298,7 +348,7 @@ static void ScanFpsSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHit
         }
     }
 
-    if (hits == 0) [logOut appendString:@"  (Không có symbol hàm FPS khớp bộ lọc hiện tại)\n"];
+    if (hits == 0) [logOut appendString:@"  (Không có symbol khớp bộ lọc hiện tại)\n"];
     *outRvaHits = hits;
 }
 
@@ -311,9 +361,9 @@ typedef struct {
     uint32_t stringLiteralDataSize;
     uint32_t stringOffset;
     uint32_t stringSize;
-} FpsMetadataPrefix;
+} LhtMetadataPrefix;
 
-static void ScanFpsMetadataNames(NSMutableString *logOut, int *outMetaHits) {
+static void ScanLhtMetadataNames(NSMutableString *logOut, int *outMetaHits) {
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
     NSArray<NSString *> *candidatePaths = @[
         [bundlePath stringByAppendingPathComponent:@"Data/Managed/Metadata/global-metadata.dat"],
@@ -334,18 +384,18 @@ static void ScanFpsMetadataNames(NSMutableString *logOut, int *outMetaHits) {
     }
 
     NSData *metaData = [NSData dataWithContentsOfFile:metaPath options:NSDataReadingMappedIfSafe error:nil];
-    if (!metaData || metaData.length < sizeof(FpsMetadataPrefix)) return;
+    if (!metaData || metaData.length < sizeof(LhtMetadataPrefix)) return;
 
     const uint8_t *bytes = (const uint8_t *)metaData.bytes;
-    const FpsMetadataPrefix *hdr = (const FpsMetadataPrefix *)bytes;
+    const LhtMetadataPrefix *hdr = (const LhtMetadataPrefix *)bytes;
     if (hdr->sanity != 0xFAB11BAF || (uint64_t)hdr->stringOffset + (uint64_t)hdr->stringSize > metaData.length) return;
 
-    [logOut appendFormat:@"[CLASS / TÊN CHỨC NĂNG FPS (v%d)]\n", hdr->version];
+    [logOut appendFormat:@"[CLASS / TÊN CHỨC NĂNG (v%d)]\n", hdr->version];
     const char *strTable = (const char *)(bytes + hdr->stringOffset);
     uint32_t cursor = 0;
     int hits = 0;
 
-    while (cursor < hdr->stringSize && hits < (MAX_FPS_LOG_ENTRIES / 2)) {
+    while (cursor < hdr->stringSize && hits < (MAX_SCAN_LOG_ENTRIES / 2)) {
         const char *currStr = strTable + cursor;
         size_t slen = strnlen(currStr, hdr->stringSize - cursor);
         if (slen == 0) {
@@ -362,7 +412,7 @@ static void ScanFpsMetadataNames(NSMutableString *logOut, int *outMetaHits) {
             }
         }
 
-        if (validId && MatchesFpsFeature(currStr)) {
+        if (validId && MatchesLhtFeature(currStr)) {
             if (DynamicTargetList().count < MAX_DYNAMIC_MOD_BUTTONS) {
                 DiscoveredFpsTarget *item = [[DiscoveredFpsTarget alloc] init];
                 item.rva = 0;
@@ -380,14 +430,15 @@ static void ScanFpsMetadataNames(NSMutableString *logOut, int *outMetaHits) {
     *outMetaHits = hits;
 }
 
-static void ScanFpsScripts(NSMutableString *logOut, int *outScriptHits) {
+static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
     NSDirectoryEnumerator *enumerator = [[NSFileManager defaultManager] enumeratorAtPath:bundlePath];
     int hits = 0;
 
-    [logOut appendString:@"[JS SCRIPTS]\n"];
+    [logOut appendString:@"[SCRIPTS / ASSETS]\n"];
     for (NSString *relPath in enumerator) {
-        if ([[relPath pathExtension] isEqualToString:@"js"]) {
+        NSString *ext = [[relPath pathExtension] lowercaseString];
+        if ([ext isEqualToString:@"js"] || [ext isEqualToString:@"lua"]) {
             NSString *fullPath = [bundlePath stringByAppendingPathComponent:relPath];
             NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:fullPath error:nil];
             unsigned long long fsize = [attrs fileSize];
@@ -399,13 +450,13 @@ static void ScanFpsScripts(NSMutableString *logOut, int *outScriptHits) {
     *outScriptHits = hits;
 }
 
-static void RunFpsAutoDiscovery(void) {
+static void RunLhtAutoDiscovery(void) {
     if (g_base == 0) g_base = DetectGameBase();
     [DynamicTargetList() removeAllObjects];
     g_hookedOffsetCount = 0;
 
     NSMutableString *logBuilder = [NSMutableString string];
-    [logBuilder appendFormat:@"=== AUTO RUNTIME SCAN & HOOK ===\nModule: %@ (#%d) | Base: 0x%lx | AutoHook: %s\n\n",
+    [logBuilder appendFormat:@"=== LÀNG HẢI TẶC SCANNER ===\nModule: %@ (#%d) | Base: 0x%lx | AutoHook: %s\n\n",
      g_baseNameStr,
      g_baseImageIndex,
      (unsigned long)g_base,
@@ -415,17 +466,11 @@ static void RunFpsAutoDiscovery(void) {
     int metaHits = 0;
     int scriptHits = 0;
 
-    if (g_scanSymtab) {
-        ScanFpsSymtabAndSpawnTargets(logBuilder, &rvaHits);
-        [logBuilder appendString:@"\n"];
-    }
-    if (g_scanMetadata) {
-        ScanFpsMetadataNames(logBuilder, &metaHits);
-        [logBuilder appendString:@"\n"];
-    }
-    if (g_scanScripts) {
-        ScanFpsScripts(logBuilder, &scriptHits);
-    }
+    ScanLhtSymtabAndSpawnTargets(logBuilder, &rvaHits);
+    [logBuilder appendString:@"\n"];
+    ScanLhtMetadataNames(logBuilder, &metaHits);
+    [logBuilder appendString:@"\n"];
+    ScanLhtScripts(logBuilder, &scriptHits);
 
     g_foundRvaCount = rvaHits;
     g_foundMetaCount = metaHits;
@@ -439,7 +484,7 @@ static void RunFpsAutoDiscovery(void) {
 }
 
 // ============================================================================
-// 4. THÔNG TIN THIẾT BỊ, BUNDLE & PHIÊN BẢN GAME
+// 5. THÔNG TIN THIẾT BỊ, BUNDLE & PHIÊN BẢN GAME
 // ============================================================================
 static NSString *CurrentDeviceModel(void) {
     struct utsname systemInfo;
@@ -452,7 +497,7 @@ static NSString *CurrentDeviceModel(void) {
 static NSString *CurrentBundleInfo(void) {
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"unknown.bundle";
-    NSString *appName = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"FPS Game");
+    NSString *appName = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"Làng Hải Tặc");
     return [NSString stringWithFormat:@"%@\n%@", appName, bundleId];
 }
 
@@ -465,7 +510,7 @@ static NSString *CurrentGameVersion(void) {
 
 static NSString *CurrentGameTitle(void) {
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
-    NSString *title = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"FPS SCANNER");
+    NSString *title = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"LÀNG HẢI TẶC");
     return [title uppercaseString];
 }
 
@@ -500,7 +545,7 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 // ============================================================================
-// 5. GIAO DIỆN EMPTY MOD + TỰ ĐỘNG SINH NÚT CHỨC NĂNG SAU KHI QUÉT
+// 6. GIAO DIỆN MENU + TỰ ĐỘNG SINH NÚT CHỨC NĂNG + RESET KHÁCH
 // ============================================================================
 @interface EmptyModRootVC : UIViewController @end
 @implementation EmptyModRootVC
@@ -619,8 +664,8 @@ static UIImage *HomeTabPngIcon(void) {
 
     self.panelOffsetFromIcon = CGPointMake(self.panel.frame.origin.x - self.menuBtn.frame.origin.x, self.panel.frame.origin.y - self.menuBtn.frame.origin.y);
 
-    UILabel *leftTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, 110, 22)];
-    leftTitleLbl.text = @"Empty Mod"; leftTitleLbl.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0]; leftTitleLbl.font = [UIFont boldSystemFontOfSize:14];
+    UILabel *leftTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, 120, 22)];
+    leftTitleLbl.text = @"LHT Mod"; leftTitleLbl.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0]; leftTitleLbl.font = [UIFont boldSystemFontOfSize:14];
     [self.panel addSubview:leftTitleLbl];
 
     UILabel *centerGameLbl = [[UILabel alloc] initWithFrame:CGRectMake((panelW - 220.0) / 2.0, 8, 220.0, 22)];
@@ -635,12 +680,12 @@ static UIImage *HomeTabPngIcon(void) {
     [closeBtn addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
     [self.panel addSubview:closeBtn];
 
-    UIButton *rehookBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    rehookBtn.frame = CGRectMake(panelW - 118, 8, 78, 22);
-    rehookBtn.backgroundColor = purpleDeep; rehookBtn.layer.cornerRadius = 6.0; rehookBtn.layer.borderWidth = 1.0; rehookBtn.layer.borderColor = purpleAccent.CGColor;
-    [rehookBtn setTitle:@"Auto-Scan" forState:UIControlStateNormal]; [rehookBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal]; rehookBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
-    [rehookBtn addTarget:self action:@selector(triggerAutoFind) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:rehookBtn];
+    UIButton *resetBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    resetBtn.frame = CGRectMake(panelW - 122, 8, 82, 22);
+    resetBtn.backgroundColor = purpleDeep; resetBtn.layer.cornerRadius = 6.0; resetBtn.layer.borderWidth = 1.0; resetBtn.layer.borderColor = purpleAccent.CGColor;
+    [resetBtn setTitle:@"Reset Khách" forState:UIControlStateNormal]; [resetBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal]; resetBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
+    [resetBtn addTarget:self action:@selector(handleResetGuest) forControlEvents:UIControlEventTouchUpInside];
+    [self.panel addSubview:resetBtn];
 
     UIView *dividerTop = [[UIView alloc] initWithFrame:CGRectMake(10, 34, panelW - 20, 1)];
     dividerTop.backgroundColor = [UIColor colorWithRed:0.45 green:0.22 blue:0.75 alpha:0.55];
@@ -662,7 +707,7 @@ static UIImage *HomeTabPngIcon(void) {
     self.modTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     self.modTabBtn.frame = CGRectMake(7, 62, leftW - 14, 42);
     self.modTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.modTabBtn.layer.cornerRadius = 8.0;
-    [self.modTabBtn setTitle:@"FPS SCAN" forState:UIControlStateNormal]; [self.modTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal]; self.modTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
+    [self.modTabBtn setTitle:@"LHT SCAN" forState:UIControlStateNormal]; [self.modTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal]; self.modTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
     [self.modTabBtn addTarget:self action:@selector(showModTab) forControlEvents:UIControlEventTouchUpInside];
     [leftCol addSubview:self.modTabBtn];
 
@@ -673,7 +718,7 @@ static UIImage *HomeTabPngIcon(void) {
     [self.panel addSubview:self.homeInfoColumn];
 
     UILabel *infoTitle = [[UILabel alloc] initWithFrame:CGRectMake(10, 8, contentW - 20, 18)];
-    infoTitle.text = @"THÔNG TIN BUNDLE • THIẾT BỊ • TRẠNG THÁI QUÉT FPS"; infoTitle.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0]; infoTitle.font = [UIFont boldSystemFontOfSize:11];
+    infoTitle.text = @"THÔNG TIN BUNDLE • THIẾT BỊ • TRẠNG THÁI QUÉT"; infoTitle.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0]; infoTitle.font = [UIFont boldSystemFontOfSize:11];
     [self.homeInfoColumn addSubview:infoTitle];
 
     self.homeStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 30, contentW - 20, bodyH - 38)];
@@ -692,14 +737,14 @@ static UIImage *HomeTabPngIcon(void) {
     [self.panel addSubview:self.modRvaLogColumn];
 
     self.filterBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.filterBtn.frame = CGRectMake(6, 6, (modColW - 16) * 0.52, 24);
+    self.filterBtn.frame = CGRectMake(6, 6, (modColW - 16) * 0.50, 24);
     self.filterBtn.backgroundColor = [UIColor colorWithRed:0.18 green:0.12 blue:0.28 alpha:0.95]; self.filterBtn.layer.cornerRadius = 6.0; self.filterBtn.layer.borderWidth = 1.0; self.filterBtn.layer.borderColor = purpleAccent.CGColor;
-    [self.filterBtn setTitle:@"Lọc: FPS All" forState:UIControlStateNormal]; [self.filterBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal]; self.filterBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
-    [self.filterBtn addTarget:self action:@selector(cycleFpsFilter) forControlEvents:UIControlEventTouchUpInside];
+    [self.filterBtn setTitle:@"Lọc: All" forState:UIControlStateNormal]; [self.filterBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal]; self.filterBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
+    [self.filterBtn addTarget:self action:@selector(cycleLhtFilter) forControlEvents:UIControlEventTouchUpInside];
     [self.modControlsColumn addSubview:self.filterBtn];
 
     UIButton *scanNowBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    CGFloat scanX = 10 + (modColW - 16) * 0.52;
+    CGFloat scanX = 10 + (modColW - 16) * 0.50;
     scanNowBtn.frame = CGRectMake(scanX, 6, modColW - scanX - 6, 24);
     scanNowBtn.backgroundColor = purpleDeep; scanNowBtn.layer.cornerRadius = 6.0; scanNowBtn.layer.borderWidth = 1.0; scanNowBtn.layer.borderColor = purpleAccent.CGColor;
     [scanNowBtn setTitle:@"Quét & Hook" forState:UIControlStateNormal]; [scanNowBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal]; scanNowBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
@@ -724,7 +769,7 @@ static UIImage *HomeTabPngIcon(void) {
     [self.modControlsColumn addSubview:copyLogBtn];
 
     UILabel *logTitle = [[UILabel alloc] initWithFrame:CGRectMake(8, 6, logColW - 16, 16)];
-    logTitle.text = @"RUNTIME RVA & AUTO-HOOK LOG"; logTitle.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0]; logTitle.font = [UIFont boldSystemFontOfSize:10.5];
+    logTitle.text = @"RUNTIME RVA & LOG"; logTitle.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0]; logTitle.font = [UIFont boldSystemFontOfSize:10.5];
     [self.modRvaLogColumn addSubview:logTitle];
 
     self.rvaLogTextView = [[UITextView alloc] initWithFrame:CGRectMake(6, 24, logColW - 12, bodyH - 30)];
@@ -837,20 +882,20 @@ static UIImage *HomeTabPngIcon(void) {
     self.rvaLogTextView.text = g_rvaLogStr;
 }
 
-- (void)cycleFpsFilter {
-    g_fpsFilter = (FpsFilterMode)((g_fpsFilter + 1) % 4);
-    NSString *title = @"Lọc: FPS All";
-    if (g_fpsFilter == FpsFilterGunCombat) title = @"Lọc: Bắn/Dame";
-    else if (g_fpsFilter == FpsFilterSurvivePos) title = @"Lọc: HP/Aim/Pos";
-    else if (g_fpsFilter == FpsFilterEntities) title = @"Lọc: Súng/Bot";
+- (void)cycleLhtFilter {
+    g_lhtFilter = (LhtFilterMode)((g_lhtFilter + 1) % 4);
+    NSString *title = @"Lọc: All";
+    if (g_lhtFilter == LhtFilterCombatSkill) title = @"Lọc: Skill/Dmg";
+    else if (g_lhtFilter == LhtFilterStatMove) title = @"Lọc: HP/Pos";
+    else if (g_lhtFilter == LhtFilterWorldEntity) title = @"Lọc: Boss/Pet";
     [self.filterBtn setTitle:title forState:UIControlStateNormal];
     [self triggerAutoFind];
 }
 
 - (void)triggerAutoFind {
-    self.rvaLogTextView.text = @"Đang quét runtime, xử lý offset và tạo nút chức năng...";
+    self.rvaLogTextView.text = @"Đang quét runtime Làng Hải Tặc & đẻ nút chức năng...";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        RunFpsAutoDiscovery();
+        RunLhtAutoDiscovery();
         dispatch_async(dispatch_get_main_queue(), ^{
             [self rebuildSpawnedFeatureButtons];
             self.rvaLogTextView.text = g_rvaLogStr;
@@ -858,15 +903,28 @@ static UIImage *HomeTabPngIcon(void) {
     });
 }
 
+- (void)handleResetGuest {
+    self.rvaLogTextView.text = @"Đang dọn dữ liệu khách cục bộ & cập nhật trạng thái...";
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *msg = ResetGuestAccountData();
+        RunLhtAutoDiscovery();
+        NSString *out = [NSString stringWithFormat:@"[RESET KHÁCH]\n%@\n\n%@", msg, g_rvaLogStr];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self rebuildSpawnedFeatureButtons];
+            self.rvaLogTextView.text = out;
+        });
+    });
+}
+
 - (void)copyLogToClipboard {
     [UIPasteboard generalPasteboard].string = g_rvaLogStr ?: @"";
-    self.rvaLogTextView.text = [NSString stringWithFormat:@"[ĐÃ COPY RVA & TÊN CHỨC NĂNG FPS]\n\n%@", g_rvaLogStr];
+    self.rvaLogTextView.text = [NSString stringWithFormat:@"[ĐÃ COPY LOG]\n\n%@", g_rvaLogStr];
 }
 
 @end
 
 // ============================================================================
-// 6. KHỞI TẠO
+// 7. KHỞI TẠO
 // ============================================================================
 %ctor {
     @autoreleasepool {
