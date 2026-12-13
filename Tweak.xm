@@ -392,6 +392,7 @@ static uintptr_t IpkDetectGameBase(void) {
 // ============================================================================
 // 3. QUÉT RVA & TÊN CLASS LÚC RUNTIME + XÂY DỰNG DỮ LIỆU ESP PLAYER
 // ===========================================================static NSString *IpkDetectFeatureLabel(const char *rawName) {
+    static NSString *IpkDetectFeatureLabel(const char *rawName) {
     if (!rawName || rawName[0] == '\0') return nil;
 
     if (strcasestr(rawName, "reload") != NULL) {
