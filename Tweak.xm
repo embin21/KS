@@ -79,7 +79,7 @@ static int g_foundScriptCount = 0;
 static int g_hookedOffsetCount = 0;
 
 static NSString *g_runtimeReportStr = @"Làng Hải Tặc • Sẵn sàng quét Runtime & đẻ nút";
-static NSString *g_rvaLogStr = @"Bấm [Quét & Hook] để quét module chính, Obj-C/RVA và tài nguyên game...";
+static NSString *g_rvaLogStr = @"Bấm [Quét & Hook] để quét module game, Obj-C/RVA và tài nguyên game...";
 static NSMutableArray<DiscoveredFpsTarget *> *g_dynamicTargets = nil;
 
 __attribute__((unused))
@@ -150,9 +150,17 @@ static BOOL IsNoisySystemSymbol(const char *s) {
     if (!s || s[0] == '\0') return YES;
     if (strncmp(s, "__ZTI", 5) == 0 || strncmp(s, "__ZTS", 5) == 0 || strncmp(s, "__ZTV", 5) == 0 ||
         strncmp(s, "___ZTI", 6) == 0 || strncmp(s, "___ZTS", 6) == 0 || strncmp(s, "___ZTV", 6) == 0) return YES;
+    // Lọc bỏ các class engine audio/action/UI/hệ thống gây nhiễu cho Làng Hải Tặc
+    if (strncmp(s, "OAL", 3) == 0 ||
+        strncmp(s, "CCAction", 8) == 0 ||
+        strncmp(s, "UI", 2) == 0 ||
+        strncmp(s, "NS", 2) == 0 ||
+        strncmp(s, "_", 1) == 0) return YES;
     if (strcasestr(s, "webrtc") != NULL || strcasestr(s, "std::__1") != NULL ||
         strcasestr(s, "char_traits") != NULL || strcasestr(s, "BlockCache") != NULL ||
-        strcasestr(s, "PushResampler") != NULL) return YES;
+        strcasestr(s, "PushResampler") != NULL || strcasestr(s, "Audio") != NULL ||
+        strcasestr(s, "Sound") != NULL || strcasestr(s, "Action") != NULL ||
+        strcasestr(s, "Ease") != NULL) return YES;
     return NO;
 }
 
@@ -171,9 +179,9 @@ static BOOL MatchesLhtFeature(const char *str) {
                 strcasestr(str, "cd") || strcasestr(str, "cooldown"));
     } else if (g_lhtFilter == LhtFilterStatMove) {
         return (strcasestr(str, "hp") || strcasestr(str, "mp") || strcasestr(str, "health") ||
-                strcasestr(str, "speed") || strcasestr(str, "move") || strcasestr(str, "pos") ||
-                strcasestr(str, "position") || strcasestr(str, "stat") || strcasestr(str, "attr") ||
-                strcasestr(str, "level") || strcasestr(str, "exp"));
+                strcasestr(str, "speed") || strcasestr(str, "pos") || strcasestr(str, "position") ||
+                strcasestr(str, "stat") || strcasestr(str, "attr") || strcasestr(str, "level") ||
+                strcasestr(str, "exp"));
     } else if (g_lhtFilter == LhtFilterWorldEntity) {
         return (strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "boss") ||
                 strcasestr(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "fruit") ||
@@ -183,12 +191,12 @@ static BOOL MatchesLhtFeature(const char *str) {
 
     return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
             strcasestr(str, "dmg") || strcasestr(str, "crit") || strcasestr(str, "hp") ||
-            strcasestr(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "move") ||
-            strcasestr(str, "pos") || strcasestr(str, "player") || strcasestr(str, "enemy") ||
-            strcasestr(str, "boss") || strcasestr(str, "pet") || strcasestr(str, "ship") ||
-            strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role") ||
-            strcasestr(str, "game") || strcasestr(str, "pirate") || strcasestr(str, "sea") ||
-            strcasestr(str, "map") || strcasestr(str, "bag") || strcasestr(str, "guild"));
+            strcasestr(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "pos") ||
+            strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "boss") ||
+            strcasestr(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "quest") ||
+            strcasestr(str, "item") || strcasestr(str, "role") || strcasestr(str, "pirate") ||
+            strcasestr(str, "sea") || strcasestr(str, "map") || strcasestr(str, "bag") ||
+            strcasestr(str, "guild"));
 }
 
 __attribute__((unused))
@@ -411,7 +419,6 @@ static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHit
         [logOut appendString:@"  (Symbol C/C++ bị strip hoặc không nằm ở symtab công khai)\n"];
     }
 
-    // Quét bổ sung Obj-C class & method trong module đã chọn
     if (imgName) {
         unsigned int outCount = 0;
         const char **classNames = objc_copyClassNamesForImage(imgName, &outCount);
@@ -451,7 +458,7 @@ static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHit
         }
     }
 
-    if (hits == 0) [logOut appendString:@"  (Không có symbol/class khớp bộ lọc hiện tại)\n"];
+    if (hits == 0) [logOut appendString:@"  (Không có symbol/class logic khớp bộ lọc hiện tại)\n"];
     *outRvaHits = hits;
 }
 
@@ -483,7 +490,7 @@ static void ScanLhtMetadataNames(NSMutableString *logOut, int *outMetaHits) {
     }
 
     if (!metaPath) {
-        [logOut appendString:@"[METADATA] Không có global-metadata.dat (game không dùng IL2CPP metadata chuẩn).\n"];
+        [logOut appendString:@"[METADATA] Không có global-metadata.dat (không dùng Unity IL2CPP).\n"];
         *outMetaHits = 0;
         return;
     }
@@ -536,12 +543,26 @@ static void ScanLhtMetadataNames(NSMutableString *logOut, int *outMetaHits) {
 }
 
 __attribute__((unused))
+static BOOL IsIgnorableAssetFile(NSString *fileName) {
+    NSString *lower = [fileName lowercaseString];
+    if ([lower isEqualToString:@"info.plist"] ||
+        [lower isEqualToString:@"pkginfo"] ||
+        [lower hasPrefix:@"tahoma"] ||
+        [lower hasPrefix:@"number."] ||
+        [lower hasPrefix:@"icon"] ||
+        [lower hasPrefix:@"launch"]) {
+        return YES;
+    }
+    return NO;
+}
+
+__attribute__((unused))
 static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
     NSString *docPath = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: @"";
     NSSet<NSString *> *interestingExts = [NSSet setWithArray:@[
-        @"js", @"lua", @"json", @"xml", @"plist", @"dat", @"bin", @"bundle", @"zip", @"txt", @"bytes", @"cfg", @"ini"
+        @"lua", @"luac", @"jsc", @"js", @"json", @"xml", @"dat", @"bin", @"bytes", @"cfg"
     ]];
 
     int hits = 0;
@@ -553,11 +574,12 @@ static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
         NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:root];
         for (NSString *relPath in enumerator) {
             NSString *ext = [[relPath pathExtension] lowercaseString];
-            if ([interestingExts containsObject:ext]) {
+            NSString *baseName = [relPath lastPathComponent];
+            if ([interestingExts containsObject:ext] && !IsIgnorableAssetFile(baseName)) {
                 NSString *fullPath = [root stringByAppendingPathComponent:relPath];
                 NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
                 unsigned long long fsize = [attrs fileSize];
-                [logOut appendFormat:@"  * %@ (%.2f KB)\n", [relPath lastPathComponent], (double)fsize / 1024.0];
+                [logOut appendFormat:@"  * %@ (%.2f KB)\n", baseName, (double)fsize / 1024.0];
                 hits++;
                 if (hits >= 25) break;
             }
@@ -566,7 +588,7 @@ static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
     }
 
     if (hits == 0) {
-        [logOut appendString:@"  (Không thấy file script/asset lẻ — dữ liệu có thể nằm trong package/binary)\n"];
+        [logOut appendString:@"  (Không thấy file script/dữ liệu rời — có thể đóng gói bên trong resource/nhánh tải)\n"];
     }
     *outScriptHits = hits;
 }
