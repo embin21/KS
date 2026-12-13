@@ -391,13 +391,51 @@ static uintptr_t IpkDetectGameBase(void) {
 
 // ============================================================================
 // 3. QUÉT RVA & TÊN CLASS LÚC RUNTIME + XÂY DỰNG DỮ LIỆU ESP PLAYER
-// ============================================================================
+// ===========================================================static NSString *IpkDetectFeatureLabel(const char *rawName) {
+    if (!rawName || rawName[0] == '\0') return nil;
+
+    if (strcasestr(rawName, "reload") != NULL) {
+        return @"No Reload";
+    }
+    if (strcasestr(rawName, "recoil") != NULL) {
+        return @"No Recoil";
+    }
+    if (strcasestr(rawName, "spread") != NULL) {
+        return @"No Spread";
+    }
+    if (strcasestr(rawName, "firerate") != NULL || strcasestr(rawName, "fire_rate") != NULL) {
+        return @"Fire Rate";
+    }
+    if (strcasestr(rawName, "aim") != NULL) {
+        return @"Aim";
+    }
+    if (strcasestr(rawName, "headshot") != NULL) {
+        return @"Headshot";
+    }
+    if (IpkContainsToken(rawName, "ammo") || IpkContainsToken(rawName, "mag")) {
+        return @"Ammo";
+    }
+    if (strcasestr(rawName, "speed") != NULL || strcasestr(rawName, "move") != NULL) {
+        return @"Speed";
+    }
+    if (IpkContainsToken(rawName, "hp") || strcasestr(rawName, "health") != NULL) {
+        return @"HP";
+    }
+    return nil;
+}
+
 __attribute__((unused))
 static NSString *IpkMakeButtonTitle(const char *rawName, NSInteger index) {
+    NSString *featureName = IpkDetectFeatureLabel(rawName);
+    if (featureName.length > 0) {
+        return [NSString stringWithFormat:@"%@ #%ld", featureName, (long)(index + 1)];
+    }
+
     NSString *tag = IpkInferTag(rawName);
     if (!rawName || rawName[0] == '\0') {
         return [NSString stringWithFormat:@"[%@] #%ld", tag, (long)(index + 1)];
     }
+
     const char *p = rawName;
     while (*p == '_') p++;
     NSString *full = [NSString stringWithUTF8String:p] ?: [NSString stringWithFormat:@"Cls%ld", (long)(index + 1)];
