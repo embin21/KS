@@ -135,7 +135,6 @@ static BOOL IpkIsBlockedNoise(const char *s) {
     if (strncmp(s, "__ZTI", 5) == 0 || strncmp(s, "__ZTS", 5) == 0 || strncmp(s, "__ZTV", 5) == 0 ||
         strncmp(s, "___ZTI", 6) == 0 || strncmp(s, "___ZTS", 6) == 0 || strncmp(s, "___ZTV", 6) == 0) return YES;
 
-    // Lọc SDK quảng cáo / phân tích / hệ thống để giữ lại class & hàm game sạch
     if (strncasecmp(s, "GAD", 3) == 0 ||
         strncasecmp(s, "GMA", 3) == 0 ||
         strncasecmp(s, "PAG", 3) == 0 ||
@@ -681,7 +680,7 @@ static void IpkRunRuntimeScan(void) {
 }
 
 // ============================================================================
-// 4. THÔNG TIN BUNDLE & THIẾT BỊ + ICON RGB NGẦU
+// 4. THÔNG TIN BUNDLE & THIẾT BỊ + ICON PNG NGẦU (KHÔNG RGB)
 // ============================================================================
 __attribute__((unused))
 static NSString *IpkDeviceInfo(void) {
@@ -709,47 +708,57 @@ static NSString *IpkGameVersion(void) {
 }
 
 __attribute__((unused))
-static UIColor *IpkRgbColorAtPhase(CGFloat phase, CGFloat alpha) {
-    CGFloat hue = fmod(phase, 1.0);
-    if (hue < 0) hue += 1.0;
-    return [UIColor colorWithHue:hue saturation:0.95 brightness:1.0 alpha:alpha];
-}
+static UIImage *IpkCyberIconPng(void) {
+    NSString *customPath = [[NSBundle mainBundle] pathForResource:@"mod_icon" ofType:@"png"];
+    if (customPath && [[NSFileManager defaultManager] fileExistsAtPath:customPath]) {
+        UIImage *loaded = [UIImage imageWithContentsOfFile:customPath];
+        if (loaded) {
+            return [loaded imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        }
+    }
 
-__attribute__((unused))
-static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
-    CGSize size = CGSizeMake(24, 24);
+    CGSize size = CGSizeMake(36, 36);
     UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-    UIColor *rgb1 = IpkRgbColorAtPhase(phase, 1.0);
-    UIColor *rgb2 = IpkRgbColorAtPhase(phase + 0.33, 1.0);
 
-    // Biểu tượng tia sét/vương miện RGB ngầu cho tab chính
-    UIBezierPath *bolt = [UIBezierPath bezierPath];
-    [bolt moveToPoint:CGPointMake(14, 2)];
-    [bolt addLineToPoint:CGPointMake(5, 13)];
-    [bolt addLineToPoint:CGPointMake(11.5, 13)];
-    [bolt addLineToPoint:CGPointMake(9.5, 22)];
-    [bolt addLineToPoint:CGPointMake(19, 10.5)];
-    [bolt addLineToPoint:CGPointMake(12.5, 10.5)];
-    [bolt closePath];
+    // Khiên lục giác / tia kiếm sắc nét tông tím-cyan tĩnh (không RGB)
+    UIBezierPath *hex = [UIBezierPath bezierPath];
+    [hex moveToPoint:CGPointMake(18, 3)];
+    [hex addLineToPoint:CGPointMake(31, 10.5)];
+    [hex addLineToPoint:CGPointMake(31, 25.5)];
+    [hex addLineToPoint:CGPointMake(18, 33)];
+    [hex addLineToPoint:CGPointMake(5, 25.5)];
+    [hex addLineToPoint:CGPointMake(5, 10.5)];
+    [hex closePath];
 
-    CGContextSetStrokeColorWithColor(ctx, rgb2.CGColor);
-    CGContextSetLineWidth(ctx, 2.6);
-    [bolt stroke];
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.14 green:0.08 blue:0.26 alpha:0.95].CGColor);
+    [hex fill];
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:0.68 green:0.38 blue:1.0 alpha:1.0].CGColor);
+    CGContextSetLineWidth(ctx, 1.8);
+    [hex stroke];
 
-    CGContextSetFillColorWithColor(ctx, rgb1.CGColor);
-    [bolt fill];
+    // Biểu tượng tia sét/lưỡi dao sắc ở trung tâm
+    UIBezierPath *blade = [UIBezierPath bezierPath];
+    [blade moveToPoint:CGPointMake(20.5, 7)];
+    [blade addLineToPoint:CGPointMake(10.5, 19.5)];
+    [blade addLineToPoint:CGPointMake(17.5, 19.5)];
+    [blade addLineToPoint:CGPointMake(15.5, 29)];
+    [blade addLineToPoint:CGPointMake(25.5, 16.5)];
+    [blade addLineToPoint:CGPointMake(18.5, 16.5)];
+    [blade closePath];
 
-    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.32 green:0.88 blue:1.0 alpha:1.0].CGColor);
+    [blade fill];
+
+    UIImage *pngDataImg = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
-    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    return [pngDataImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
 // ============================================================================
 // 5. LỚP VẼ ESP PLAYER OVERLAY (XUYÊN CHẠM, KHÔNG CHẶN GAME)
 // ============================================================================
 @interface IpkEspOverlayView : UIView
-@property (nonatomic, assign) CGFloat rgbPhase;
 @end
 
 @implementation IpkEspOverlayView
@@ -768,15 +777,14 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     if (!ctx) return;
 
     NSArray<IpkEspEntity *> *list = IpkEspList();
+    UIColor *espColor = [UIColor colorWithRed:0.30 green:0.92 blue:0.98 alpha:0.95];
+
     for (NSInteger i = 0; i < (NSInteger)list.count; i++) {
         IpkEspEntity *ent = list[i];
-        UIColor *boxColor = IpkRgbColorAtPhase(self.rgbPhase + (i * 0.14), 0.95);
-
-        CGContextSetStrokeColorWithColor(ctx, boxColor.CGColor);
-        CGContextSetLineWidth(ctx, 1.8);
+        CGContextSetStrokeColorWithColor(ctx, espColor.CGColor);
+        CGContextSetLineWidth(ctx, 1.6);
         CGContextStrokeRect(ctx, ent.boxRect);
 
-        // Đường snapline từ phía trên màn hình tới đầu khung thực thể
         CGContextMoveToPoint(ctx, CGRectGetMidX(self.bounds), 24.0);
         CGContextAddLineToPoint(ctx, CGRectGetMidX(ent.boxRect), CGRectGetMinY(ent.boxRect));
         CGContextStrokePath(ctx);
@@ -784,7 +792,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
         NSDictionary *attrs = @{
             NSFontAttributeName: [UIFont boldSystemFontOfSize:9.0],
             NSForegroundColorAttributeName: [UIColor whiteColor],
-            NSBackgroundColorAttributeName: [UIColor colorWithWhite:0.05 alpha:0.75]
+            NSBackgroundColorAttributeName: [UIColor colorWithWhite:0.06 alpha:0.78]
         };
         [ent.label drawAtPoint:CGPointMake(ent.boxRect.origin.x, MAX(18.0, ent.boxRect.origin.y - 14.0))
                 withAttributes:attrs];
@@ -793,7 +801,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
 @end
 
 // ============================================================================
-// 6. GIAO DIỆN @Ipkill_21 (RGB + DỌC/NGANG + ESP PLAYER + RVA/CLASS)
+// 6. GIAO DIỆN @Ipkill_21 (ICON PNG + DỌC/NGANG + ESP PLAYER + RVA/CLASS)
 // ============================================================================
 @interface IpkModRootVC : UIViewController
 @property (nonatomic, copy) void (^onLayoutUpdated)(CGSize newSize);
@@ -824,8 +832,6 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
 @interface IpkModUI : NSObject
 @property (nonatomic, strong) IpkPassthroughWin *overlayWin;
 @property (nonatomic, strong) IpkEspOverlayView *espOverlayView;
-@property (nonatomic, strong) CADisplayLink *rgbTimer;
-@property (nonatomic, assign) CGFloat rgbPhase;
 
 @property (nonatomic, strong) UIButton *floatingMenuBtn;
 @property (nonatomic, strong) UIView *menuPanel;
@@ -1003,30 +1009,6 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     [self rebuildSpawnedFeatureButtons];
 }
 
-- (void)tickRgbAnimation:(CADisplayLink *)link {
-    self.rgbPhase += 0.008;
-    UIColor *rgbMain = IpkRgbColorAtPhase(self.rgbPhase, 1.0);
-    UIColor *rgbSoft = IpkRgbColorAtPhase(self.rgbPhase + 0.25, 0.95);
-
-    if (self.floatingMenuBtn) {
-        self.floatingMenuBtn.layer.borderColor = rgbMain.CGColor;
-        [self.floatingMenuBtn setTitleColor:rgbSoft forState:UIControlStateNormal];
-    }
-    if (self.menuPanel) {
-        self.menuPanel.layer.borderColor = rgbMain.CGColor;
-    }
-    if (self.brandTitleLbl) {
-        self.brandTitleLbl.textColor = rgbMain;
-    }
-    if (self.homeTabBtn) {
-        [self.homeTabBtn setImage:IpkRgbHomeIconWithPhase(self.rgbPhase) forState:UIControlStateNormal];
-    }
-    if (g_espPlayerEnabled && self.espOverlayView) {
-        self.espOverlayView.rgbPhase = self.rgbPhase;
-        [self.espOverlayView setNeedsDisplay];
-    }
-}
-
 - (void)setup {
     if (self.overlayWin) {
         [self relayoutForCurrentScreen];
@@ -1060,18 +1042,18 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     [rootVC.view addSubview:self.espOverlayView];
 
     UIColor *darkBg = [UIColor colorWithRed:0.05 green:0.05 blue:0.08 alpha:0.95];
-    UIColor *cardBg = [UIColor colorWithRed:0.10 green:0.10 blue:0.16 alpha:0.82];
-    UIColor *btnBg  = [UIColor colorWithRed:0.16 green:0.14 blue:0.24 alpha:0.95];
+    UIColor *cardBg = [UIColor colorWithRed:0.10 green:0.09 blue:0.17 alpha:0.84];
+    UIColor *btnBg  = [UIColor colorWithRed:0.16 green:0.14 blue:0.25 alpha:0.95];
+    UIColor *accentBorder = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
 
     self.floatingMenuBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     self.floatingMenuBtn.frame = CGRectMake(14, 140, 48, 48);
-    self.floatingMenuBtn.backgroundColor = [UIColor colorWithRed:0.04 green:0.04 blue:0.06 alpha:0.95];
+    self.floatingMenuBtn.backgroundColor = [UIColor colorWithRed:0.05 green:0.04 blue:0.09 alpha:0.96];
     self.floatingMenuBtn.layer.cornerRadius = 24.0;
-    self.floatingMenuBtn.layer.borderWidth = 2.2;
-    self.floatingMenuBtn.layer.borderColor = [UIColor cyanColor].CGColor;
-    [self.floatingMenuBtn setTitle:@"M" forState:UIControlStateNormal];
-    [self.floatingMenuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.floatingMenuBtn.titleLabel.font = [UIFont boldSystemFontOfSize:20];
+    self.floatingMenuBtn.layer.borderWidth = 1.8;
+    self.floatingMenuBtn.layer.borderColor = accentBorder.CGColor;
+    self.floatingMenuBtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    [self.floatingMenuBtn setImage:IpkCyberIconPng() forState:UIControlStateNormal];
     [self.floatingMenuBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanMenu:)];
@@ -1081,13 +1063,14 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     self.menuPanel = [[UIView alloc] initWithFrame:CGRectZero];
     self.menuPanel.backgroundColor = darkBg;
     self.menuPanel.layer.cornerRadius = 12.0;
-    self.menuPanel.layer.borderWidth = 1.6;
-    self.menuPanel.layer.borderColor = [UIColor cyanColor].CGColor;
+    self.menuPanel.layer.borderWidth = 1.4;
+    self.menuPanel.layer.borderColor = accentBorder.CGColor;
     self.menuPanel.hidden = YES;
     [rootVC.view addSubview:self.menuPanel];
 
     self.brandTitleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.brandTitleLbl.text = @"@Ipkill_21";
+    self.brandTitleLbl.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
     self.brandTitleLbl.font = [UIFont boldSystemFontOfSize:13];
     [self.menuPanel addSubview:self.brandTitleLbl];
 
@@ -1105,7 +1088,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     self.espToggleBtn.backgroundColor = btnBg;
     self.espToggleBtn.layer.cornerRadius = 6.0;
     self.espToggleBtn.layer.borderWidth = 1.0;
-    self.espToggleBtn.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.7].CGColor;
+    self.espToggleBtn.layer.borderColor = accentBorder.CGColor;
     [self.espToggleBtn setTitle:@"ESP: OFF" forState:UIControlStateNormal];
     [self.espToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     self.espToggleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
@@ -1122,7 +1105,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     [self.menuPanel addSubview:self.closePanelBtn];
 
     self.headerDivider = [[UIView alloc] initWithFrame:CGRectZero];
-    self.headerDivider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
+    self.headerDivider.backgroundColor = [UIColor colorWithRed:0.45 green:0.22 blue:0.75 alpha:0.55];
     [self.menuPanel addSubview:self.headerDivider];
 
     self.navContainer = [[UIView alloc] initWithFrame:CGRectZero];
@@ -1131,9 +1114,10 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     [self.menuPanel addSubview:self.navContainer];
 
     self.homeTabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.homeTabBtn.backgroundColor = btnBg;
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.homeTabBtn.layer.cornerRadius = 8.0;
-    [self.homeTabBtn setImage:IpkRgbHomeIconWithPhase(0.0) forState:UIControlStateNormal];
+    self.homeTabBtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    [self.homeTabBtn setImage:IpkCyberIconPng() forState:UIControlStateNormal];
     [self.homeTabBtn addTarget:self action:@selector(showHomeTab) forControlEvents:UIControlEventTouchUpInside];
     [self.navContainer addSubview:self.homeTabBtn];
 
@@ -1153,7 +1137,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
 
     self.homeHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.homeHeaderLbl.text = @"@Ipkill_21 • THÔNG TIN BUNDLE & THIẾT BỊ";
-    self.homeHeaderLbl.textColor = [UIColor colorWithRed:0.75 green:0.92 blue:1.0 alpha:1.0];
+    self.homeHeaderLbl.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
     self.homeHeaderLbl.font = [UIFont boldSystemFontOfSize:10.5];
     [self.homeInfoView addSubview:self.homeHeaderLbl];
 
@@ -1187,7 +1171,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     [self.scanControlsView addSubview:self.filterModeBtn];
 
     self.runScanBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.runScanBtn.backgroundColor = [UIColor colorWithRed:0.22 green:0.14 blue:0.42 alpha:0.95];
+    self.runScanBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.runScanBtn.layer.cornerRadius = 6.0;
     [self.runScanBtn setTitle:@"Quét RVA" forState:UIControlStateNormal];
     [self.runScanBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -1197,7 +1181,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
 
     self.spawnedHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.spawnedHeaderLbl.text = @"CLASS / RVA TỰ SINH";
-    self.spawnedHeaderLbl.textColor = [UIColor colorWithRed:0.75 green:0.92 blue:1.0 alpha:1.0];
+    self.spawnedHeaderLbl.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0];
     self.spawnedHeaderLbl.font = [UIFont boldSystemFontOfSize:9.5];
     [self.scanControlsView addSubview:self.spawnedHeaderLbl];
 
@@ -1209,14 +1193,14 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     self.copyLogBtn.backgroundColor = btnBg;
     self.copyLogBtn.layer.cornerRadius = 6.0;
     [self.copyLogBtn setTitle:@"Copy RVA Log" forState:UIControlStateNormal];
-    [self.copyLogBtn setTitleColor:[UIColor colorWithRed:0.80 green:0.95 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    [self.copyLogBtn setTitleColor:[UIColor colorWithRed:0.82 green:0.65 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
     self.copyLogBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
     [self.copyLogBtn addTarget:self action:@selector(copyLogToClipboard) forControlEvents:UIControlEventTouchUpInside];
     [self.scanControlsView addSubview:self.copyLogBtn];
 
     self.logHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.logHeaderLbl.text = @"RVA & TÊN CLASS RUNTIME";
-    self.logHeaderLbl.textColor = [UIColor colorWithRed:0.75 green:0.92 blue:1.0 alpha:1.0];
+    self.logHeaderLbl.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0];
     self.logHeaderLbl.font = [UIFont boldSystemFontOfSize:10.0];
     [self.scanLogView addSubview:self.logHeaderLbl];
 
@@ -1226,13 +1210,10 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     self.rvaLogView.selectable = YES;
     self.rvaLogView.showsVerticalScrollIndicator = YES;
     self.rvaLogView.textContainerInset = UIEdgeInsetsMake(2, 2, 2, 2);
-    self.rvaLogView.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    self.rvaLogView.textColor = [UIColor colorWithRed:0.88 green:0.82 blue:1.0 alpha:1.0];
     self.rvaLogView.font = [UIFont monospacedSystemFontOfSize:8.5 weight:UIFontWeightRegular];
     self.rvaLogView.text = g_rvaLogStr;
     [self.scanLogView addSubview:self.rvaLogView];
-
-    self.rgbTimer = [CADisplayLink displayLinkWithTarget:self selector:@selector(tickRgbAnimation:)];
-    [self.rgbTimer addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(relayoutForCurrentScreen)
@@ -1252,8 +1233,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     [self.espToggleBtn setTitle:(g_espPlayerEnabled ? @"ESP: ON" : @"ESP: OFF") forState:UIControlStateNormal];
     self.espToggleBtn.backgroundColor = g_espPlayerEnabled
         ? [UIColor colorWithRed:0.12 green:0.45 blue:0.28 alpha:0.95]
-        : [UIColor colorWithRed:0.16 green:0.14 blue:0.24 alpha:0.95];
-    self.espOverlayView.rgbPhase = self.rgbPhase;
+        : [UIColor colorWithRed:0.16 green:0.14 blue:0.25 alpha:0.95];
     [self.espOverlayView setNeedsDisplay];
 }
 
@@ -1279,6 +1259,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
         return;
     }
 
+    UIColor *accentBorder = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:0.9];
     for (NSInteger i = 0; i < (NSInteger)items.count; i++) {
         IpkDiscoveredTarget *target = items[i];
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1286,9 +1267,9 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
         btn.tag = 700 + i;
         btn.layer.cornerRadius = 6.0;
         btn.layer.borderWidth = 1.0;
-        btn.layer.borderColor = IpkRgbColorAtPhase(self.rgbPhase + (i * 0.12), 0.85).CGColor;
+        btn.layer.borderColor = accentBorder.CGColor;
         btn.backgroundColor = target.featureEnabled
-            ? [UIColor colorWithRed:0.25 green:0.14 blue:0.50 alpha:0.95]
+            ? [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95]
             : [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.92];
         NSString *prefix = target.featureEnabled ? @"ON " : @"";
         [btn setTitle:[NSString stringWithFormat:@"%@%@", prefix, target.title] forState:UIControlStateNormal];
@@ -1339,7 +1320,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     self.homeInfoView.hidden = NO;
     self.scanControlsView.hidden = YES;
     self.scanLogView.hidden = YES;
-    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.22 green:0.14 blue:0.42 alpha:0.95];
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.scanTabBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.9];
     self.homeBodyLbl.text = [NSString stringWithFormat:@"• Bundles:\n%@\n\n• Thiết bị: %@\n• Phiên bản: %@\n\n• %@",
                              IpkBundleInfo(), IpkDeviceInfo(), IpkGameVersion(), g_runtimeReportStr];
@@ -1349,7 +1330,7 @@ static UIImage *IpkRgbHomeIconWithPhase(CGFloat phase) {
     self.homeInfoView.hidden = YES;
     self.scanControlsView.hidden = NO;
     self.scanLogView.hidden = NO;
-    self.scanTabBtn.backgroundColor = [UIColor colorWithRed:0.22 green:0.14 blue:0.42 alpha:0.95];
+    self.scanTabBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.12 blue:0.18 alpha:0.9];
     [self relayoutForCurrentScreen];
     self.rvaLogView.text = g_rvaLogStr;
