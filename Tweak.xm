@@ -150,16 +150,9 @@ static BOOL IsNoisySystemSymbol(const char *s) {
     if (!s || s[0] == '\0') return YES;
     if (strncmp(s, "__ZTI", 5) == 0 || strncmp(s, "__ZTS", 5) == 0 || strncmp(s, "__ZTV", 5) == 0 ||
         strncmp(s, "___ZTI", 6) == 0 || strncmp(s, "___ZTS", 6) == 0 || strncmp(s, "___ZTV", 6) == 0) return YES;
-    if (strncmp(s, "OAL", 3) == 0 ||
-        strncmp(s, "CCAction", 8) == 0 ||
-        strncmp(s, "UI", 2) == 0 ||
-        strncmp(s, "NS", 2) == 0 ||
-        strncmp(s, "_", 1) == 0) return YES;
     if (strcasestr(s, "webrtc") != NULL || strcasestr(s, "std::__1") != NULL ||
         strcasestr(s, "char_traits") != NULL || strcasestr(s, "BlockCache") != NULL ||
-        strcasestr(s, "PushResampler") != NULL || strcasestr(s, "Audio") != NULL ||
-        strcasestr(s, "Sound") != NULL || strcasestr(s, "Action") != NULL ||
-        strcasestr(s, "Ease") != NULL) return YES;
+        strcasestr(s, "PushResampler") != NULL) return YES;
     return NO;
 }
 
@@ -169,23 +162,23 @@ static BOOL MatchesLhtFeature(const char *str) {
     if (IsNoisySystemSymbol(str)) return NO;
 
     size_t len = strlen(str);
-    if (len < 3 || len > 140) return NO;
+    if (len < 3 || len > 160) return NO;
 
     if (g_lhtFilter == LhtFilterCombatSkill) {
         return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
                 strcasestr(str, "dmg") || strcasestr(str, "crit") || strcasestr(str, "hit") ||
                 strcasestr(str, "fight") || strcasestr(str, "battle") || strcasestr(str, "combo") ||
-                strcasestr(str, "cd") || strcasestr(str, "cooldown"));
+                strcasestr(str, "cd") || strcasestr(str, "cooldown") || strcasestr(str, "atk"));
     } else if (g_lhtFilter == LhtFilterStatMove) {
         return (strcasestr(str, "hp") || strcasestr(str, "mp") || strcasestr(str, "health") ||
                 strcasestr(str, "speed") || strcasestr(str, "move") || strcasestr(str, "pos") ||
                 strcasestr(str, "position") || strcasestr(str, "stat") || strcasestr(str, "attr") ||
-                strcasestr(str, "level") || strcasestr(str, "exp"));
+                strcasestr(str, "level") || strcasestr(str, "exp") || strcasestr(str, "spd"));
     } else if (g_lhtFilter == LhtFilterWorldEntity) {
         return (strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "boss") ||
                 strcasestr(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "fruit") ||
                 strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "actor") ||
-                strcasestr(str, "role") || strcasestr(str, "npc"));
+                strcasestr(str, "role") || strcasestr(str, "npc") || strcasestr(str, "monster"));
     }
 
     return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
@@ -195,7 +188,8 @@ static BOOL MatchesLhtFeature(const char *str) {
             strcasestr(str, "boss") || strcasestr(str, "pet") || strcasestr(str, "ship") ||
             strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role") ||
             strcasestr(str, "pirate") || strcasestr(str, "sea") || strcasestr(str, "map") ||
-            strcasestr(str, "bag") || strcasestr(str, "guild"));
+            strcasestr(str, "bag") || strcasestr(str, "guild") || strcasestr(str, "game") ||
+            strcasestr(str, "logic") || strcasestr(str, "unit") || strcasestr(str, "state"));
 }
 
 __attribute__((unused))
@@ -205,7 +199,8 @@ static NSString *InferFunctionalPrefix(const char *rawName) {
         return @"Skill/CD";
     }
     if (strcasestr(rawName, "damage") || strcasestr(rawName, "dmg") || strcasestr(rawName, "crit") ||
-        strcasestr(rawName, "attack") || strcasestr(rawName, "fight") || strcasestr(rawName, "battle")) {
+        strcasestr(rawName, "attack") || strcasestr(rawName, "atk") || strcasestr(rawName, "fight") ||
+        strcasestr(rawName, "battle")) {
         return @"Dame/Hit";
     }
     if (strcasestr(rawName, "hp") || strcasestr(rawName, "mp") || strcasestr(rawName, "health") ||
@@ -213,12 +208,13 @@ static NSString *InferFunctionalPrefix(const char *rawName) {
         strcasestr(rawName, "exp")) {
         return @"HP/Stat";
     }
-    if (strcasestr(rawName, "speed") || strcasestr(rawName, "move") || strcasestr(rawName, "pos") ||
-        strcasestr(rawName, "position")) {
+    if (strcasestr(rawName, "speed") || strcasestr(rawName, "spd") || strcasestr(rawName, "move") ||
+        strcasestr(rawName, "pos") || strcasestr(rawName, "position")) {
         return @"Tốc/Pos";
     }
-    if (strcasestr(rawName, "boss") || strcasestr(rawName, "enemy") || strcasestr(rawName, "pet") ||
-        strcasestr(rawName, "player") || strcasestr(rawName, "npc") || strcasestr(rawName, "role")) {
+    if (strcasestr(rawName, "boss") || strcasestr(rawName, "enemy") || strcasestr(rawName, "monster") ||
+        strcasestr(rawName, "pet") || strcasestr(rawName, "player") || strcasestr(rawName, "npc") ||
+        strcasestr(rawName, "role") || strcasestr(rawName, "unit")) {
         return @"Entity";
     }
     if (strcasestr(rawName, "item") || strcasestr(rawName, "bag") || strcasestr(rawName, "quest") ||
@@ -1058,7 +1054,7 @@ static UIImage *HomeTabPngIcon(void) {
     UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.homeInfoColumn.hidden = YES; self.modControlsColumn.hidden = NO; self.modRvaLogColumn.hidden = NO;
     self.modTabBtn.backgroundColor = purpleDeep; self.modTabBtn.layer.borderWidth = 1.0; self.modTabBtn.layer.borderColor = purpleAccent.CGColor;
-    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.homeTabBtn.layer.borderWidth = 0.0;
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.modTabBtn.layer.borderWidth = 0.0;
     [self rebuildSpawnedFeatureButtons];
     self.rvaLogTextView.text = g_rvaLogStr;
 }
