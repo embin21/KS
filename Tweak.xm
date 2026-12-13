@@ -138,6 +138,8 @@ static BOOL IpkIsBlockedNoise(const char *s) {
     if (strncasecmp(s, "GAD", 3) == 0 ||
         strncasecmp(s, "GMA", 3) == 0 ||
         strncasecmp(s, "PAG", 3) == 0 ||
+        strncasecmp(s, "ISA", 3) == 0 ||
+        strncasecmp(s, "ISAd", 4) == 0 ||
         strncasecmp(s, "OMID", 4) == 0 ||
         strncasecmp(s, "UI", 2) == 0 ||
         strncasecmp(s, "NS", 2) == 0 ||
@@ -162,6 +164,8 @@ static BOOL IpkIsBlockedNoise(const char *s) {
         strcasestr(s, "Firebase") != NULL ||
         strcasestr(s, "AppsFlyer") != NULL ||
         strcasestr(s, "Adjust") != NULL ||
+        strcasestr(s, "VideoPlayer") != NULL ||
+        strcasestr(s, "VideoPlayView") != NULL ||
         strcasestr(s, "PodsDummy_") != NULL ||
         strcasestr(s, "IpkDiscoveredTarget") != NULL ||
         strcasestr(s, "IpkEspEntity") != NULL ||
@@ -182,7 +186,6 @@ static BOOL IpkIsPlayerRelated(const char *str) {
         strcasestr(str, "player") != NULL ||
         strcasestr(str, "character") != NULL ||
         strcasestr(str, "pawn") != NULL ||
-        strcasestr(str, "actor") != NULL ||
         strcasestr(str, "hero") != NULL ||
         strcasestr(str, "avatar") != NULL ||
         strcasestr(str, "enemy") != NULL ||
@@ -799,7 +802,7 @@ static UIImage *IpkCyberIconPng(void) {
 @end
 
 // ============================================================================
-// 6. GIAO DIỆN @Ipkill_21 (ICON PNG + DỌC/NGANG + ESP PLAYER + RVA/CLASS)
+// 6. GIAO DIỆN @Ipkill_21 (KHÔNG ÉP MÀN HÌNH GAME + DỌC/NGANG + ESP + RVA)
 // ============================================================================
 @interface IpkModRootVC : UIViewController
 @property (nonatomic, copy) void (^onLayoutUpdated)(CGSize newSize);
@@ -887,8 +890,15 @@ static UIImage *IpkCyberIconPng(void) {
 
 - (CGRect)currentScreenBounds {
     UIWindowScene *scene = [self activeWindowScene];
-    if (scene && scene.coordinateSpace.bounds.size.width > 0 && scene.coordinateSpace.bounds.size.height > 0) {
-        return scene.coordinateSpace.bounds;
+    if (scene) {
+        for (UIWindow *win in scene.windows) {
+            if (!win.hidden && win != self.overlayWin && !CGRectIsEmpty(win.bounds)) {
+                return win.bounds;
+            }
+        }
+        if (!CGRectIsEmpty(scene.coordinateSpace.bounds)) {
+            return scene.coordinateSpace.bounds;
+        }
     }
     return [UIScreen mainScreen].bounds;
 }
@@ -1008,14 +1018,18 @@ static UIImage *IpkCyberIconPng(void) {
 }
 
 - (void)setup {
+    CGRect bounds = [self currentScreenBounds];
+    UIWindowScene *scene = [self activeWindowScene];
+
     if (self.overlayWin) {
+        if (scene && self.overlayWin.windowScene != scene) {
+            self.overlayWin.windowScene = scene;
+        }
         [self relayoutForCurrentScreen];
         self.overlayWin.hidden = NO;
         return;
     }
 
-    CGRect bounds = [self currentScreenBounds];
-    UIWindowScene *scene = [self activeWindowScene];
     if (scene) {
         self.overlayWin = [[IpkPassthroughWin alloc] initWithWindowScene:scene];
         self.overlayWin.frame = bounds;
@@ -1023,7 +1037,7 @@ static UIImage *IpkCyberIconPng(void) {
         self.overlayWin = [[IpkPassthroughWin alloc] initWithFrame:bounds];
     }
 
-    self.overlayWin.windowLevel = UIWindowLevelNormal + 20;
+    self.overlayWin.windowLevel = UIWindowLevelNormal + 10;
     self.overlayWin.backgroundColor = [UIColor clearColor];
 
     IpkModRootVC *rootVC = [[IpkModRootVC alloc] init];
