@@ -146,13 +146,38 @@ static NSString *ResetGuestAccountData(void) {
 // 2. BỘ LỌC TÊN HÀM / CLASS CHO LÀNG HẢI TẶC (FUNNYSOFT)
 // ============================================================================
 __attribute__((unused))
+static BOOL ContainsKeywordToken(const char *haystack, const char *needle) {
+    if (!haystack || !needle || needle[0] == '\0') return NO;
+    size_t nlen = strlen(needle);
+    const char *p = haystack;
+    while ((p = strcasestr(p, needle)) != NULL) {
+        BOOL leftOk = (p == haystack) || !isalnum((unsigned char)p[-1]);
+        char rightCh = p[nlen];
+        BOOL rightOk = (rightCh == '\0') || !isalnum((unsigned char)rightCh);
+        if (leftOk && rightOk) return YES;
+        p += nlen;
+    }
+    return NO;
+}
+
+__attribute__((unused))
 static BOOL IsNoisySystemSymbol(const char *s) {
     if (!s || s[0] == '\0') return YES;
     if (strncmp(s, "__ZTI", 5) == 0 || strncmp(s, "__ZTS", 5) == 0 || strncmp(s, "__ZTV", 5) == 0 ||
         strncmp(s, "___ZTI", 6) == 0 || strncmp(s, "___ZTS", 6) == 0 || strncmp(s, "___ZTV", 6) == 0) return YES;
+    if (strncasecmp(s, "OAL", 3) == 0 ||
+        strncasecmp(s, "AL", 2) == 0 ||
+        strncasecmp(s, "CCAction", 8) == 0 ||
+        strncmp(s, "UI", 2) == 0 ||
+        strncmp(s, "NS", 2) == 0 ||
+        strncmp(s, "CA", 2) == 0 ||
+        strncmp(s, "CG", 2) == 0 ||
+        strncmp(s, "_", 1) == 0) return YES;
     if (strcasestr(s, "webrtc") != NULL || strcasestr(s, "std::__1") != NULL ||
         strcasestr(s, "char_traits") != NULL || strcasestr(s, "BlockCache") != NULL ||
-        strcasestr(s, "PushResampler") != NULL) return YES;
+        strcasestr(s, "PushResampler") != NULL || strcasestr(s, "Audio") != NULL ||
+        strcasestr(s, "Sound") != NULL || strcasestr(s, "Action") != NULL ||
+        strcasestr(s, "Ease") != NULL) return YES;
     return NO;
 }
 
@@ -166,59 +191,59 @@ static BOOL MatchesLhtFeature(const char *str) {
 
     if (g_lhtFilter == LhtFilterCombatSkill) {
         return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
-                strcasestr(str, "dmg") || strcasestr(str, "crit") || strcasestr(str, "hit") ||
+                ContainsKeywordToken(str, "dmg") || strcasestr(str, "crit") || ContainsKeywordToken(str, "hit") ||
                 strcasestr(str, "fight") || strcasestr(str, "battle") || strcasestr(str, "combo") ||
-                strcasestr(str, "cd") || strcasestr(str, "cooldown") || strcasestr(str, "atk"));
+                ContainsKeywordToken(str, "cd") || strcasestr(str, "cooldown") || ContainsKeywordToken(str, "atk"));
     } else if (g_lhtFilter == LhtFilterStatMove) {
-        return (strcasestr(str, "hp") || strcasestr(str, "mp") || strcasestr(str, "health") ||
-                strcasestr(str, "speed") || strcasestr(str, "move") || strcasestr(str, "pos") ||
+        return (ContainsKeywordToken(str, "hp") || ContainsKeywordToken(str, "mp") || strcasestr(str, "health") ||
+                strcasestr(str, "speed") || strcasestr(str, "move") || ContainsKeywordToken(str, "pos") ||
                 strcasestr(str, "position") || strcasestr(str, "stat") || strcasestr(str, "attr") ||
-                strcasestr(str, "level") || strcasestr(str, "exp") || strcasestr(str, "spd"));
+                strcasestr(str, "level") || ContainsKeywordToken(str, "exp") || ContainsKeywordToken(str, "spd"));
     } else if (g_lhtFilter == LhtFilterWorldEntity) {
         return (strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "boss") ||
-                strcasestr(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "fruit") ||
+                ContainsKeywordToken(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "fruit") ||
                 strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "actor") ||
-                strcasestr(str, "role") || strcasestr(str, "npc") || strcasestr(str, "monster"));
+                strcasestr(str, "role") || ContainsKeywordToken(str, "npc") || strcasestr(str, "monster"));
     }
 
     return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
-            strcasestr(str, "dmg") || strcasestr(str, "crit") || strcasestr(str, "hp") ||
-            strcasestr(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "move") ||
-            strcasestr(str, "pos") || strcasestr(str, "player") || strcasestr(str, "enemy") ||
-            strcasestr(str, "boss") || strcasestr(str, "pet") || strcasestr(str, "ship") ||
+            ContainsKeywordToken(str, "dmg") || strcasestr(str, "crit") || ContainsKeywordToken(str, "hp") ||
+            ContainsKeywordToken(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "move") ||
+            ContainsKeywordToken(str, "pos") || strcasestr(str, "player") || strcasestr(str, "enemy") ||
+            strcasestr(str, "boss") || ContainsKeywordToken(str, "pet") || strcasestr(str, "ship") ||
             strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role") ||
-            strcasestr(str, "pirate") || strcasestr(str, "sea") || strcasestr(str, "map") ||
-            strcasestr(str, "bag") || strcasestr(str, "guild") || strcasestr(str, "game") ||
+            strcasestr(str, "pirate") || ContainsKeywordToken(str, "sea") || ContainsKeywordToken(str, "map") ||
+            ContainsKeywordToken(str, "bag") || strcasestr(str, "guild") || strcasestr(str, "game") ||
             strcasestr(str, "logic") || strcasestr(str, "unit") || strcasestr(str, "state"));
 }
 
 __attribute__((unused))
 static NSString *InferFunctionalPrefix(const char *rawName) {
     if (!rawName || rawName[0] == '\0') return @"Func";
-    if (strcasestr(rawName, "skill") || strcasestr(rawName, "cd") || strcasestr(rawName, "cooldown")) {
+    if (strcasestr(rawName, "skill") || ContainsKeywordToken(rawName, "cd") || strcasestr(rawName, "cooldown")) {
         return @"Skill/CD";
     }
-    if (strcasestr(rawName, "damage") || strcasestr(rawName, "dmg") || strcasestr(rawName, "crit") ||
-        strcasestr(rawName, "attack") || strcasestr(rawName, "atk") || strcasestr(rawName, "fight") ||
+    if (strcasestr(rawName, "damage") || ContainsKeywordToken(rawName, "dmg") || strcasestr(rawName, "crit") ||
+        strcasestr(rawName, "attack") || ContainsKeywordToken(rawName, "atk") || strcasestr(rawName, "fight") ||
         strcasestr(rawName, "battle")) {
         return @"Dame/Hit";
     }
-    if (strcasestr(rawName, "hp") || strcasestr(rawName, "mp") || strcasestr(rawName, "health") ||
+    if (ContainsKeywordToken(rawName, "hp") || ContainsKeywordToken(rawName, "mp") || strcasestr(rawName, "health") ||
         strcasestr(rawName, "stat") || strcasestr(rawName, "attr") || strcasestr(rawName, "level") ||
-        strcasestr(rawName, "exp")) {
+        ContainsKeywordToken(rawName, "exp")) {
         return @"HP/Stat";
     }
-    if (strcasestr(rawName, "speed") || strcasestr(rawName, "spd") || strcasestr(rawName, "move") ||
-        strcasestr(rawName, "pos") || strcasestr(rawName, "position")) {
+    if (strcasestr(rawName, "speed") || ContainsKeywordToken(rawName, "spd") || strcasestr(rawName, "move") ||
+        ContainsKeywordToken(rawName, "pos") || strcasestr(rawName, "position")) {
         return @"Tốc/Pos";
     }
     if (strcasestr(rawName, "boss") || strcasestr(rawName, "enemy") || strcasestr(rawName, "monster") ||
-        strcasestr(rawName, "pet") || strcasestr(rawName, "player") || strcasestr(rawName, "npc") ||
+        ContainsKeywordToken(rawName, "pet") || strcasestr(rawName, "player") || ContainsKeywordToken(rawName, "npc") ||
         strcasestr(rawName, "role") || strcasestr(rawName, "unit")) {
         return @"Entity";
     }
-    if (strcasestr(rawName, "item") || strcasestr(rawName, "bag") || strcasestr(rawName, "quest") ||
-        strcasestr(rawName, "map") || strcasestr(rawName, "ship") || strcasestr(rawName, "fruit")) {
+    if (strcasestr(rawName, "item") || ContainsKeywordToken(rawName, "bag") || strcasestr(rawName, "quest") ||
+        ContainsKeywordToken(rawName, "map") || strcasestr(rawName, "ship") || strcasestr(rawName, "fruit")) {
         return @"Đồ/Map";
     }
     return @"LHT";
@@ -377,8 +402,30 @@ static NSString *MakeShortButtonTitle(const char *rawName, NSInteger index) {
 }
 
 // ============================================================================
-// 4. QUÉT RUNTIME RVA, OBJ-C CLASSES & SCRIPTS / ASSETS
+// 4. QUÉT RUNTIME RVA, OBJ-C CLASSES, MODULES & SCRIPTS / ASSETS
 // ============================================================================
+__attribute__((unused))
+static void ScanLoadedAppModules(NSMutableString *logOut) {
+    uint32_t count = _dyld_image_count();
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    int printed = 0;
+
+    [logOut appendString:@"[MODULES GAME ĐÃ NẠP]\n"];
+    for (uint32_t i = 0; i < count && printed < 12; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name || IsAppleSystemImagePath(name)) continue;
+        BOOL isInApp = (bundlePath.length > 0 && strncmp(name, [bundlePath UTF8String], strlen([bundlePath UTF8String])) == 0);
+        if (isInApp || strcasestr(name, "conch") != NULL || strcasestr(name, "lua") != NULL || strcasestr(name, "cocos") != NULL) {
+            uint64_t tSize = GetImageTextSize(i, NULL);
+            [logOut appendFormat:@"  #%u %@ (0x%llx)\n", i, ShortModuleNameFromPath(name, @"Img"), (unsigned long long)tSize];
+            printed++;
+        }
+    }
+    if (printed == 0) {
+        [logOut appendString:@"  (Chỉ có module khởi chạy chính)\n"];
+    }
+}
+
 __attribute__((unused))
 static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHits) {
     if (g_baseImageIndex < 0) return;
@@ -587,14 +634,15 @@ static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
     NSString *docPath = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: @"";
+    NSString *libPath = [NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES) firstObject] ?: @"";
     NSSet<NSString *> *interestingExts = [NSSet setWithArray:@[
-        @"lua", @"luac", @"jsc", @"js", @"json", @"xml", @"dat", @"bin", @"bytes", @"cfg"
+        @"lua", @"luac", @"jsc", @"js", @"json", @"xml", @"dat", @"bin", @"bytes", @"cfg", @"sqlite", @"db"
     ]];
 
     int hits = 0;
     [logOut appendString:@"[SCRIPTS / ASSETS]\n"];
 
-    NSArray<NSString *> *roots = @[bundlePath, docPath];
+    NSArray<NSString *> *roots = @[bundlePath, docPath, libPath];
     for (NSString *root in roots) {
         if (root.length == 0 || ![fm fileExistsAtPath:root]) continue;
         NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:root];
@@ -614,7 +662,7 @@ static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
     }
 
     if (hits == 0) {
-        [logOut appendString:@"  (Không thấy file script/dữ liệu rời — có thể đóng gói bên trong resource/nhánh tải)\n"];
+        [logOut appendString:@"  (Không thấy file script/dữ liệu rời — dữ liệu được đóng gói bên trong binary/nhánh tải)\n"];
     }
     *outScriptHits = hits;
 }
@@ -632,6 +680,9 @@ static void RunLhtAutoDiscovery(void) {
      (unsigned long)g_base,
      (unsigned long long)g_textSize,
      ENABLE_AUTO_HOOK_OFFSETS ? "ON" : "SAFE_OFF"];
+
+    ScanLoadedAppModules(logBuilder);
+    [logBuilder appendString:@"\n"];
 
     int rvaHits = 0;
     int metaHits = 0;
@@ -1054,7 +1105,7 @@ static UIImage *HomeTabPngIcon(void) {
     UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.homeInfoColumn.hidden = YES; self.modControlsColumn.hidden = NO; self.modRvaLogColumn.hidden = NO;
     self.modTabBtn.backgroundColor = purpleDeep; self.modTabBtn.layer.borderWidth = 1.0; self.modTabBtn.layer.borderColor = purpleAccent.CGColor;
-    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.modTabBtn.layer.borderWidth = 0.0;
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.homeTabBtn.layer.borderWidth = 0.0;
     [self rebuildSpawnedFeatureButtons];
     self.rvaLogTextView.text = g_rvaLogStr;
 }
