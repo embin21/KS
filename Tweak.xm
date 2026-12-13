@@ -12,16 +12,42 @@
 #import <sys/sysctl.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+
+#if defined(__has_include)
+#if __has_include(<substrate.h>)
 #import <substrate.h>
+#endif
+#endif
+
+#ifndef MSHookFunction
+#ifdef __cplusplus
+extern "C" {
+#endif
+static inline void EmptyMod_MSHookFunctionFallback(void *symbol, void *replace, void **result) {
+    typedef void (*MSHookFuncType)(void *, void *, void **);
+    static MSHookFuncType fn = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fn = (MSHookFuncType)dlsym(RTLD_DEFAULT, "MSHookFunction");
+    });
+    if (fn) {
+        fn(symbol, replace, result);
+    }
+}
+#define MSHookFunction(symbol, replace, result) EmptyMod_MSHookFunctionFallback((void *)(symbol), (void *)(replace), (void **)(result))
+#ifdef __cplusplus
+}
+#endif
+#endif
 
 // ============================================================================
-// 0. CẤU HÌNH BYPASS AN TOÀN & TÊN DYLIB
+// 0. BYPASS & ÉP KIỂU CHUẨN CHO MSHookFunction
 // ============================================================================
 static const char *g_dylib_name = "KS.dylib"; // Đổi nếu tên file .dylib chèn vào IPA khác KS.dylib
 
 static int (*orig_ptrace)(int, int, void *, int);
 static int hook_ptrace(int req, int pid, void *addr, int data) {
-    if (req == 31 && orig_ptrace) return 0;
+    if (req == 31) return 0;
     return orig_ptrace ? orig_ptrace(req, pid, addr, data) : 0;
 }
 
@@ -78,34 +104,29 @@ static NSArray *hook_windows(id self, SEL _cmd) {
     return filtered;
 }
 
+static void SafeHookSymbol(const char *symName, void *replacement, void **origOut) {
+    if (!symName || !replacement) return;
+    void *target = dlsym(RTLD_DEFAULT, symName);
+    if (!target) return;
+    MSHookFunction((void *)target, (void *)replacement, (void **)origOut);
+}
+
 static void InstallBypass(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        void *ptrace_sym = dlsym(RTLD_DEFAULT, "ptrace");
-        if (ptrace_sym) {
-            MSHookFunction(ptrace_sym, (void *)hook_ptrace, (void **)&orig_ptrace);
-        }
-
-        void *sysctl_sym = dlsym(RTLD_DEFAULT, "sysctl");
-        if (sysctl_sym) {
-            MSHookFunction(sysctl_sym, (void *)hook_sysctl, (void **)&orig_sysctl);
-        }
-
-        void *dyld_count_sym = dlsym(RTLD_DEFAULT, "_dyld_image_count");
-        if (dyld_count_sym) {
-            MSHookFunction(dyld_count_sym, (void *)hook_dyld_image_count, (void **)&orig_dyld_image_count);
-        }
-
-        void *dyld_name_sym = dlsym(RTLD_DEFAULT, "_dyld_get_image_name");
-        if (dyld_name_sym) {
-            MSHookFunction(dyld_name_sym, (void *)hook_dyld_get_image_name, (void **)&orig_dyld_get_image_name);
-        }
+        SafeHookSymbol("ptrace", (void *)hook_ptrace, (void **)&orig_ptrace);
+        SafeHookSymbol("sysctl", (void *)hook_sysctl, (void **)&orig_sysctl);
+        SafeHookSymbol("_dyld_image_count", (void *)hook_dyld_image_count, (void **)&orig_dyld_image_count);
+        SafeHookSymbol("_dyld_get_image_name", (void *)hook_dyld_get_image_name, (void **)&orig_dyld_get_image_name);
 
         Class appClass = objc_getClass("UIApplication");
         if (appClass) {
             Method origMethod = class_getInstanceMethod(appClass, @selector(windows));
             if (origMethod) {
-                MSHookFunction(method_getImplementation(origMethod), (void *)hook_windows, (void **)&orig_windows);
+                IMP imp = method_getImplementation(origMethod);
+                if (imp) {
+                    MSHookFunction((void *)imp, (void *)hook_windows, (void **)&orig_windows);
+                }
             }
         }
     });
@@ -146,7 +167,6 @@ static NSString *ResetGuestAccountData(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSInteger clearedItems = 0;
 
-    // 1. Xóa dữ liệu NSUserDefaults của ứng dụng
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
     if (bundleId.length > 0) {
         [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:bundleId];
@@ -154,7 +174,6 @@ static NSString *ResetGuestAccountData(void) {
         clearedItems++;
     }
 
-    // 2. Xóa các mục Keychain generic/password cơ bản của ứng dụng
     NSArray<id> *secClasses = @[(__bridge id)kSecClassGenericPassword, (__bridge id)kSecClassInternetPassword];
     for (id secClass in secClasses) {
         NSDictionary *query = @{ (__bridge id)kSecClass: secClass };
@@ -164,7 +183,6 @@ static NSString *ResetGuestAccountData(void) {
         }
     }
 
-    // 3. Dọn các file cache / preferences tạm liên quan tài khoản khách trong Library/Caches & tmp
     NSArray<NSString *> *searchDirs = @[
         [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject] ?: @"",
         NSTemporaryDirectory() ?: @""
@@ -739,7 +757,6 @@ static UIImage *HomeTabPngIcon(void) {
     [scanNowBtn addTarget:self action:@selector(triggerAutoFind) forControlEvents:UIControlEventTouchUpInside];
     [self.modControlsColumn addSubview:scanNowBtn];
 
-    // Nút Reset Khách + Auto-Update trạng thái quét
     UIButton *resetGuestBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     resetGuestBtn.frame = CGRectMake(8, 153, modColW - 16, 26);
     resetGuestBtn.backgroundColor = [UIColor colorWithRed:0.28 green:0.11 blue:0.46 alpha:0.95]; resetGuestBtn.layer.cornerRadius = 6.0; resetGuestBtn.layer.borderWidth = 1.0; resetGuestBtn.layer.borderColor = purpleAccent.CGColor;
