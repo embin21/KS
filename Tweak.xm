@@ -44,7 +44,7 @@ static inline void LHTMod_MSHookFunctionFallback(void *symbol, void *replace, vo
 // ============================================================================
 // 0. CẤU HÌNH QUÉT & TỰ SINH NÚT (MẶC ĐỊNH AN TOÀN CHO IOS SIDELOAD)
 // ============================================================================
-#define ENABLE_AUTO_HOOK_OFFSETS 0 // Đổi sang 1 chỉ khi muốn thử tự hook offset trên bản test
+#define ENABLE_AUTO_HOOK_OFFSETS 0
 #define MAX_SCAN_LOG_ENTRIES 160
 #define MAX_DYNAMIC_MOD_BUTTONS 12
 
@@ -150,7 +150,6 @@ static BOOL IsNoisySystemSymbol(const char *s) {
     if (!s || s[0] == '\0') return YES;
     if (strncmp(s, "__ZTI", 5) == 0 || strncmp(s, "__ZTS", 5) == 0 || strncmp(s, "__ZTV", 5) == 0 ||
         strncmp(s, "___ZTI", 6) == 0 || strncmp(s, "___ZTS", 6) == 0 || strncmp(s, "___ZTV", 6) == 0) return YES;
-    // Lọc bỏ các class engine audio/action/UI/hệ thống gây nhiễu cho Làng Hải Tặc
     if (strncmp(s, "OAL", 3) == 0 ||
         strncmp(s, "CCAction", 8) == 0 ||
         strncmp(s, "UI", 2) == 0 ||
@@ -179,9 +178,9 @@ static BOOL MatchesLhtFeature(const char *str) {
                 strcasestr(str, "cd") || strcasestr(str, "cooldown"));
     } else if (g_lhtFilter == LhtFilterStatMove) {
         return (strcasestr(str, "hp") || strcasestr(str, "mp") || strcasestr(str, "health") ||
-                strcasestr(str, "speed") || strcasestr(str, "pos") || strcasestr(str, "position") ||
-                strcasestr(str, "stat") || strcasestr(str, "attr") || strcasestr(str, "level") ||
-                strcasestr(str, "exp"));
+                strcasestr(str, "speed") || strcasestr(str, "move") || strcasestr(str, "pos") ||
+                strcasestr(str, "position") || strcasestr(str, "stat") || strcasestr(str, "attr") ||
+                strcasestr(str, "level") || strcasestr(str, "exp"));
     } else if (g_lhtFilter == LhtFilterWorldEntity) {
         return (strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "boss") ||
                 strcasestr(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "fruit") ||
@@ -191,12 +190,42 @@ static BOOL MatchesLhtFeature(const char *str) {
 
     return (strcasestr(str, "skill") || strcasestr(str, "attack") || strcasestr(str, "damage") ||
             strcasestr(str, "dmg") || strcasestr(str, "crit") || strcasestr(str, "hp") ||
-            strcasestr(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "pos") ||
-            strcasestr(str, "player") || strcasestr(str, "enemy") || strcasestr(str, "boss") ||
-            strcasestr(str, "pet") || strcasestr(str, "ship") || strcasestr(str, "quest") ||
-            strcasestr(str, "item") || strcasestr(str, "role") || strcasestr(str, "pirate") ||
-            strcasestr(str, "sea") || strcasestr(str, "map") || strcasestr(str, "bag") ||
-            strcasestr(str, "guild"));
+            strcasestr(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "move") ||
+            strcasestr(str, "pos") || strcasestr(str, "player") || strcasestr(str, "enemy") ||
+            strcasestr(str, "boss") || strcasestr(str, "pet") || strcasestr(str, "ship") ||
+            strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role") ||
+            strcasestr(str, "pirate") || strcasestr(str, "sea") || strcasestr(str, "map") ||
+            strcasestr(str, "bag") || strcasestr(str, "guild"));
+}
+
+__attribute__((unused))
+static NSString *InferFunctionalPrefix(const char *rawName) {
+    if (!rawName || rawName[0] == '\0') return @"Func";
+    if (strcasestr(rawName, "skill") || strcasestr(rawName, "cd") || strcasestr(rawName, "cooldown")) {
+        return @"Skill/CD";
+    }
+    if (strcasestr(rawName, "damage") || strcasestr(rawName, "dmg") || strcasestr(rawName, "crit") ||
+        strcasestr(rawName, "attack") || strcasestr(rawName, "fight") || strcasestr(rawName, "battle")) {
+        return @"Dame/Hit";
+    }
+    if (strcasestr(rawName, "hp") || strcasestr(rawName, "mp") || strcasestr(rawName, "health") ||
+        strcasestr(rawName, "stat") || strcasestr(rawName, "attr") || strcasestr(rawName, "level") ||
+        strcasestr(rawName, "exp")) {
+        return @"HP/Stat";
+    }
+    if (strcasestr(rawName, "speed") || strcasestr(rawName, "move") || strcasestr(rawName, "pos") ||
+        strcasestr(rawName, "position")) {
+        return @"Tốc/Pos";
+    }
+    if (strcasestr(rawName, "boss") || strcasestr(rawName, "enemy") || strcasestr(rawName, "pet") ||
+        strcasestr(rawName, "player") || strcasestr(rawName, "npc") || strcasestr(rawName, "role")) {
+        return @"Entity";
+    }
+    if (strcasestr(rawName, "item") || strcasestr(rawName, "bag") || strcasestr(rawName, "quest") ||
+        strcasestr(rawName, "map") || strcasestr(rawName, "ship") || strcasestr(rawName, "fruit")) {
+        return @"Đồ/Map";
+    }
+    return @"LHT";
 }
 
 __attribute__((unused))
@@ -336,18 +365,19 @@ static BOOL TryAutoHookTarget(DiscoveredFpsTarget *target) {
 
 __attribute__((unused))
 static NSString *MakeShortButtonTitle(const char *rawName, NSInteger index) {
+    NSString *prefix = InferFunctionalPrefix(rawName);
     if (!rawName || rawName[0] == '\0') {
-        return [NSString stringWithFormat:@"LHT #%ld", (long)(index + 1)];
+        return [NSString stringWithFormat:@"[%@] #%ld", prefix, (long)(index + 1)];
     }
     const char *p = rawName;
     while (*p == '_') p++;
-    NSString *full = [NSString stringWithUTF8String:p] ?: [NSString stringWithFormat:@"LHT_%ld", (long)(index + 1)];
+    NSString *full = [NSString stringWithUTF8String:p] ?: [NSString stringWithFormat:@"Fn%ld", (long)(index + 1)];
     NSArray<NSString *> *parts = [full componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@":."]];
     NSString *candidate = parts.lastObject ?: full;
-    if (candidate.length > 14) {
-        candidate = [candidate substringToIndex:14];
+    if (candidate.length > 10) {
+        candidate = [candidate substringToIndex:10];
     }
-    return [NSString stringWithFormat:@"%ld.%@", (long)(index + 1), candidate];
+    return [NSString stringWithFormat:@"[%@] %@", prefix, candidate];
 }
 
 // ============================================================================
