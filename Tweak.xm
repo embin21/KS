@@ -507,19 +507,12 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 @end
 
 // ============================================================================
-// 5. GIAO DIỆN @Ipkill_21: TAB CHỨC NĂNG + 5 NÚT HOOK + CỘT TRẠNG THÁI + VÒNG TRÒN SLIDER
+// 5. GIAO DIỆN @Ipkill_21: KHÔNG ÉP XOAY DỌC + MENU BÁM ICON + 5 NÚT + SLIDER
 // ============================================================================
+@class IpkMenuController;
+
 @interface IpkRootVC : UIViewController
 @property (nonatomic, copy) void (^onLayout)(void);
-@end
-
-@implementation IpkRootVC
-- (BOOL)shouldAutorotate { return YES; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    if (self.onLayout) self.onLayout();
-}
 @end
 
 @interface IpkPassthroughWindow : UIWindow @end
@@ -560,8 +553,32 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 @property (nonatomic, strong) UITextView *infoTextView;
 
 + (instancetype)shared;
+- (UIWindowScene *)activeScene;
 - (void)setup;
 - (void)layoutUI;
+@end
+
+@implementation IpkRootVC
+- (BOOL)shouldAutorotate { return NO; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    UIWindowScene *sc = [[IpkMenuController shared] activeScene];
+    UIInterfaceOrientation ori = sc ? sc.interfaceOrientation : UIInterfaceOrientationLandscapeRight;
+    if (ori == UIInterfaceOrientationPortrait) return UIInterfaceOrientationMaskPortrait;
+    if (ori == UIInterfaceOrientationPortraitUpsideDown) return UIInterfaceOrientationMaskPortraitUpsideDown;
+    if (ori == UIInterfaceOrientationLandscapeLeft) return UIInterfaceOrientationMaskLandscapeLeft;
+    return UIInterfaceOrientationMaskLandscapeRight;
+}
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
+    UIWindowScene *sc = [[IpkMenuController shared] activeScene];
+    if (sc && sc.interfaceOrientation != UIInterfaceOrientationUnknown) {
+        return sc.interfaceOrientation;
+    }
+    return UIInterfaceOrientationLandscapeRight;
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.onLayout) self.onLayout();
+}
 @end
 
 @implementation IpkMenuController
@@ -594,24 +611,42 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     return [UIScreen mainScreen].bounds;
 }
 
-- (void)layoutUI {
-    if (!self.win || !self.panel) return;
+- (void)positionPanelRelativeToFabInBounds:(CGRect)b {
+    CGRect fab = self.fabBtn.frame;
+    BOOL portrait = (b.size.height > b.size.width);
+    CGFloat pw = portrait ? MIN(360.0, b.size.width - 16.0) : MIN(520.0, b.size.width - fab.size.width - 28.0);
+    CGFloat ph = portrait ? MIN(370.0, b.size.height - fab.size.height - 64.0) : MIN(290.0, b.size.height - 20.0);
+
+    CGFloat px = fab.origin.x + fab.size.width + 8.0;
+    if (px + pw > b.size.width - 8.0) {
+        px = fab.origin.x - pw - 8.0;
+    }
+    px = MIN(MAX(8.0, px), MAX(8.0, b.size.width - pw - 8.0));
+
+    CGFloat py = fab.origin.y;
+    if (py + ph > b.size.height - 10.0) {
+        py = b.size.height - ph - 10.0;
+    }
+    py = MIN(MAX(10.0, py), MAX(10.0, b.size.height - ph - 10.0));
+
+    self.panel.frame = CGRectMake(px, py, pw, ph);
+}
+
+- (void)layoutInnerSubviews {
     CGRect b = [self gameBounds];
     self.win.frame = b;
     self.win.rootViewController.view.frame = b;
     self.combatOverlay.frame = b;
 
     CGFloat fx = MIN(MAX(10.0, self.fabBtn.frame.origin.x), MAX(10.0, b.size.width - 54.0));
-    CGFloat fy = MIN(MAX(42.0, self.fabBtn.frame.origin.y), MAX(42.0, b.size.height - 60.0));
+    CGFloat fy = MIN(MAX(36.0, self.fabBtn.frame.origin.y), MAX(36.0, b.size.height - 60.0));
     self.fabBtn.frame = CGRectMake(fx, fy, 44, 44);
 
+    [self positionPanelRelativeToFabInBounds:b];
+
+    CGFloat pw = self.panel.frame.size.width;
+    CGFloat ph = self.panel.frame.size.height;
     BOOL portrait = (b.size.height > b.size.width);
-    CGFloat pw = portrait ? MIN(380.0, b.size.width - 16.0) : MIN(560.0, b.size.width - 76.0);
-    CGFloat ph = portrait ? MIN(440.0, b.size.height - 130.0) : MIN(310.0, b.size.height - 20.0);
-    CGFloat px = (b.size.width - pw) * 0.5;
-    CGFloat py = portrait ? MIN(MAX(100.0, (b.size.height - ph) * 0.55), MAX(100.0, b.size.height - ph - 14.0))
-                          : MIN(MAX(10.0, (b.size.height - ph) * 0.5), MAX(10.0, b.size.height - ph - 10.0));
-    self.panel.frame = CGRectMake(px, py, pw, ph);
 
     self.titleLbl.frame = CGRectMake(10, 7, 130, 22);
     self.funcTabBtn.frame = CGRectMake(144, 7, 74, 22);
@@ -664,9 +699,14 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     }
 }
 
+- (void)layoutUI {
+    if (!self.win || !self.panel) return;
+    [self layoutInnerSubviews];
+}
+
 - (void)setup {
     if (self.win) {
-        [self layoutUI];
+        [self layoutInnerSubviews];
         self.win.hidden = NO;
         return;
     }
@@ -686,7 +726,7 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     rootVC.view.frame = b;
     rootVC.view.backgroundColor = [UIColor clearColor];
     __weak typeof(self) weakSelf = self;
-    rootVC.onLayout = ^{ [weakSelf layoutUI]; };
+    rootVC.onLayout = ^{ [weakSelf layoutInnerSubviews]; };
     self.win.rootViewController = rootVC;
 
     self.combatOverlay = [[IpkCombatOverlayView alloc] initWithFrame:b];
@@ -857,7 +897,7 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
                               bid, ver, g_baseNameStr, (unsigned long)g_base];
     [self.panel addSubview:self.infoTextView];
 
-    [self layoutUI];
+    [self layoutInnerSubviews];
     self.win.hidden = NO;
 }
 
@@ -929,7 +969,7 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     self.infoTextView.hidden = YES;
     self.funcTabBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.infoTabBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.22 alpha:0.95];
-    [self layoutUI];
+    [self layoutInnerSubviews];
 }
 
 - (void)selectInfoTab {
@@ -938,13 +978,14 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     self.infoTextView.hidden = NO;
     self.infoTabBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.funcTabBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.22 alpha:0.95];
-    [self layoutUI];
+    [self layoutInnerSubviews];
 }
 
 - (void)togglePanel {
     self.panel.hidden = !self.panel.hidden;
     if (!self.panel.hidden) {
-        [self layoutUI];
+        [self positionPanelRelativeToFabInBounds:[self gameBounds]];
+        [self layoutInnerSubviews];
         [self syncFiveButtonsUI];
     }
 }
@@ -954,10 +995,17 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 }
 
 - (void)dragFab:(UIPanGestureRecognizer *)pan {
+    CGRect b = [self gameBounds];
     CGPoint d = [pan translationInView:self.win];
-    self.fabBtn.center = CGPointMake(self.fabBtn.center.x + d.x, self.fabBtn.center.y + d.y);
+    CGFloat nx = MIN(MAX(10.0, self.fabBtn.frame.origin.x + d.x), MAX(10.0, b.size.width - self.fabBtn.frame.size.width - 10.0));
+    CGFloat ny = MIN(MAX(36.0, self.fabBtn.frame.origin.y + d.y), MAX(36.0, b.size.height - self.fabBtn.frame.size.height - 16.0));
+    self.fabBtn.frame = CGRectMake(nx, ny, self.fabBtn.frame.size.width, self.fabBtn.frame.size.height);
     [pan setTranslation:CGPointZero inView:self.win];
-    [self layoutUI];
+
+    if (!self.panel.hidden) {
+        [self positionPanelRelativeToFabInBounds:b];
+        [self layoutInnerSubviews];
+    }
 }
 
 @end
