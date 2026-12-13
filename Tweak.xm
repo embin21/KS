@@ -22,6 +22,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+__attribute__((unused))
 static inline void LHTMod_MSHookFunctionFallback(void *symbol, void *replace, void **result) {
     typedef void (*MSHookFuncType)(void *, void *, void **);
     static MSHookFuncType fn = NULL;
@@ -80,6 +81,7 @@ static NSString *g_runtimeReportStr = @"Làng Hải Tặc • Sẵn sàng quét 
 static NSString *g_rvaLogStr = @"Bấm [Quét & Hook] để quét RVA/tên hàm/script của Làng Hải Tặc và tự sinh nút...";
 static NSMutableArray<DiscoveredFpsTarget *> *g_dynamicTargets = nil;
 
+__attribute__((unused))
 static NSMutableArray<DiscoveredFpsTarget *> *DynamicTargetList(void) {
     if (!g_dynamicTargets) {
         g_dynamicTargets = [NSMutableArray array];
@@ -90,6 +92,7 @@ static NSMutableArray<DiscoveredFpsTarget *> *DynamicTargetList(void) {
 // ============================================================================
 // 1. RESET DỮ LIỆU TÀI KHOẢN KHÁCH CỤC BỘ
 // ============================================================================
+__attribute__((unused))
 static NSString *ResetGuestAccountData(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSInteger clearedItems = 0;
@@ -141,6 +144,7 @@ static NSString *ResetGuestAccountData(void) {
 // ============================================================================
 // 2. BỘ LỌC TÊN HÀM / CLASS CHO LÀNG HẢI TẶC (FUNNYSOFT)
 // ============================================================================
+__attribute__((unused))
 static BOOL IsNoisySystemSymbol(const char *s) {
     if (!s || s[0] == '\0') return YES;
     if (strncmp(s, "__ZTI", 5) == 0 || strncmp(s, "__ZTS", 5) == 0 || strncmp(s, "__ZTV", 5) == 0 ||
@@ -151,6 +155,7 @@ static BOOL IsNoisySystemSymbol(const char *s) {
     return NO;
 }
 
+__attribute__((unused))
 static BOOL MatchesLhtFeature(const char *str) {
     if (!str || str[0] == '\0') return NO;
     if (IsNoisySystemSymbol(str)) return NO;
@@ -183,6 +188,7 @@ static BOOL MatchesLhtFeature(const char *str) {
             strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role"));
 }
 
+__attribute__((unused))
 static NSString *ShortModuleNameFromPath(const char *path, NSString *fallback) {
     if (!path) return fallback;
     const char *slash = strrchr(path, '/');
@@ -191,6 +197,7 @@ static NSString *ShortModuleNameFromPath(const char *path, NSString *fallback) {
     return (s.length > 0) ? s : fallback;
 }
 
+__attribute__((unused))
 static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
     const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(imageIndex);
     intptr_t slide = _dyld_get_image_vmaddr_slide(imageIndex);
@@ -215,6 +222,7 @@ static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
     return (uintptr_t)header;
 }
 
+__attribute__((unused))
 static uintptr_t DetectGameBase(void) {
     uint32_t count = _dyld_image_count();
     int32_t chosenIdx = 0;
@@ -241,6 +249,8 @@ static uintptr_t DetectGameBase(void) {
 // 3. TỰ ĐỘNG HOOK OFFSET & ĐẺ NÚT CHỨC NĂNG
 // ============================================================================
 static void *g_autoHookOrigPtr = NULL;
+
+__attribute__((unused))
 static void AutoOffsetTrampolineHook(void *a0, void *a1, void *a2, void *a3) {
     typedef void *(*GenericFn4)(void *, void *, void *, void *);
     GenericFn4 origFn = (GenericFn4)g_autoHookOrigPtr;
@@ -249,6 +259,7 @@ static void AutoOffsetTrampolineHook(void *a0, void *a1, void *a2, void *a3) {
     }
 }
 
+__attribute__((unused))
 static BOOL TryAutoHookTarget(DiscoveredFpsTarget *target) {
     if (!target || target.runtimeAddr == 0) return NO;
     if (target.hookApplied) return YES;
@@ -266,6 +277,7 @@ static BOOL TryAutoHookTarget(DiscoveredFpsTarget *target) {
     return NO;
 }
 
+__attribute__((unused))
 static NSString *MakeShortButtonTitle(const char *rawName, NSInteger index) {
     if (!rawName || rawName[0] == '\0') {
         return [NSString stringWithFormat:@"LHT #%ld", (long)(index + 1)];
@@ -284,6 +296,7 @@ static NSString *MakeShortButtonTitle(const char *rawName, NSInteger index) {
 // ============================================================================
 // 4. QUÉT RUNTIME RVA, METADATA & SCRIPTS
 // ============================================================================
+__attribute__((unused))
 static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHits) {
     if (g_baseImageIndex < 0) return;
 
@@ -363,6 +376,7 @@ typedef struct {
     uint32_t stringSize;
 } LhtMetadataPrefix;
 
+__attribute__((unused))
 static void ScanLhtMetadataNames(NSMutableString *logOut, int *outMetaHits) {
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
     NSArray<NSString *> *candidatePaths = @[
@@ -430,6 +444,7 @@ static void ScanLhtMetadataNames(NSMutableString *logOut, int *outMetaHits) {
     *outMetaHits = hits;
 }
 
+__attribute__((unused))
 static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
     NSDirectoryEnumerator *enumerator = [[NSFileManager defaultManager] enumeratorAtPath:bundlePath];
@@ -450,6 +465,7 @@ static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
     *outScriptHits = hits;
 }
 
+__attribute__((unused))
 static void RunLhtAutoDiscovery(void) {
     if (g_base == 0) g_base = DetectGameBase();
     [DynamicTargetList() removeAllObjects];
@@ -486,6 +502,7 @@ static void RunLhtAutoDiscovery(void) {
 // ============================================================================
 // 5. THÔNG TIN THIẾT BỊ, BUNDLE & PHIÊN BẢN GAME
 // ============================================================================
+__attribute__((unused))
 static NSString *CurrentDeviceModel(void) {
     struct utsname systemInfo;
     uname(&systemInfo);
@@ -494,6 +511,7 @@ static NSString *CurrentDeviceModel(void) {
     return [NSString stringWithFormat:@"%@ (iOS %@)", machine, osVer];
 }
 
+__attribute__((unused))
 static NSString *CurrentBundleInfo(void) {
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"unknown.bundle";
@@ -501,6 +519,7 @@ static NSString *CurrentBundleInfo(void) {
     return [NSString stringWithFormat:@"%@\n%@", appName, bundleId];
 }
 
+__attribute__((unused))
 static NSString *CurrentGameVersion(void) {
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
     NSString *ver = info[@"CFBundleShortVersionString"] ?: @"1.0";
@@ -508,12 +527,14 @@ static NSString *CurrentGameVersion(void) {
     return [NSString stringWithFormat:@"v%@ (Build %@)", ver, build];
 }
 
+__attribute__((unused))
 static NSString *CurrentGameTitle(void) {
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
     NSString *title = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"LÀNG HẢI TẶC");
     return [title uppercaseString];
 }
 
+__attribute__((unused))
 static UIImage *HomeTabPngIcon(void) {
     NSString *path = [[NSBundle mainBundle] pathForResource:@"home_icon" ofType:@"png"];
     if (path && [[NSFileManager defaultManager] fileExistsAtPath:path]) {
@@ -877,7 +898,7 @@ static UIImage *HomeTabPngIcon(void) {
     UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.homeInfoColumn.hidden = YES; self.modControlsColumn.hidden = NO; self.modRvaLogColumn.hidden = NO;
     self.modTabBtn.backgroundColor = purpleDeep; self.modTabBtn.layer.borderWidth = 1.0; self.modTabBtn.layer.borderColor = purpleAccent.CGColor;
-    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.homeTabBtn.layer.borderWidth = 0.0;
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.modTabBtn.layer.borderWidth = 0.0;
     [self rebuildSpawnedFeatureButtons];
     self.rvaLogTextView.text = g_rvaLogStr;
 }
