@@ -301,7 +301,10 @@ static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
     if (!header) return 0;
 
     uint64_t textVmAddr = 0;
-    g_textSize = GetImageTextSize(imageIndex, &textVmAddr);
+    uint64_t tSize = GetImageTextSize(imageIndex, &textVmAddr);
+    if ((int32_t)imageIndex == g_baseImageIndex) {
+        g_textSize = tSize;
+    }
 
     if (textVmAddr != 0) return (uintptr_t)((intptr_t)textVmAddr + slide);
     return (uintptr_t)header;
@@ -415,7 +418,7 @@ static void ScanLoadedAppModules(NSMutableString *logOut) {
         const char *name = _dyld_get_image_name(i);
         if (!name || IsAppleSystemImagePath(name)) continue;
         BOOL isInApp = (bundlePath.length > 0 && strncmp(name, [bundlePath UTF8String], strlen([bundlePath UTF8String])) == 0);
-        if (isInApp || strcasestr(name, "conch") != NULL || strcasestr(name, "lua") != NULL || strcasestr(name, "cocos") != NULL) {
+        if (isInApp || strcasestr(name, "conch") != NULL || strcasestr(name, "lua") != NULL || strcasestr(name, "cocos") != NULL || strcasestr(name, "KS.dylib") != NULL) {
             uint64_t tSize = GetImageTextSize(i, NULL);
             [logOut appendFormat:@"  #%u %@ (0x%llx)\n", i, ShortModuleNameFromPath(name, @"Img"), (unsigned long long)tSize];
             printed++;
@@ -427,13 +430,11 @@ static void ScanLoadedAppModules(NSMutableString *logOut) {
 }
 
 __attribute__((unused))
-static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHits) {
-    if (g_baseImageIndex < 0) return;
-
-    const char *imgName = _dyld_get_image_name((uint32_t)g_baseImageIndex);
-    const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header((uint32_t)g_baseImageIndex);
-    intptr_t slide = _dyld_get_image_vmaddr_slide((uint32_t)g_baseImageIndex);
-    if (!mh) return;
+static void ScanSingleImageSymbolsAndClasses(uint32_t imageIndex, BOOL allowAnyNameInSmallDylib, NSMutableString *logOut, int *hits) {
+    const char *imgName = _dyld_get_image_name(imageIndex);
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(imageIndex);
+    intptr_t slide = _dyld_get_image_vmaddr_slide(imageIndex);
+    if (!mh || !imgName) return;
 
     const struct symtab_command *symtab = NULL;
     const struct segment_command_64 *linkedit = NULL;
@@ -451,21 +452,21 @@ static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHit
         cmdPtr += lc->cmdsize;
     }
 
-    int hits = 0;
-    [logOut appendString:@"[RVA & HÀM LÀNG HẢI TẶC]\n"];
+    NSString *modShort = ShortModuleNameFromPath(imgName, @"Mod");
 
     if (symtab && linkedit && textSeg) {
         uintptr_t linkeditBase = (uintptr_t)linkedit->vmaddr + (uintptr_t)slide - (uintptr_t)linkedit->fileoff;
         const struct nlist_64 *syms = (const struct nlist_64 *)(linkeditBase + symtab->symoff);
         const char *strtab = (const char *)(linkeditBase + symtab->stroff);
 
-        for (uint32_t s = 0; s < symtab->nsyms && hits < (MAX_SCAN_LOG_ENTRIES / 2); s++) {
+        for (uint32_t s = 0; s < symtab->nsyms && *hits < (MAX_SCAN_LOG_ENTRIES / 2); s++) {
             uint32_t strx = syms[s].n_un.n_strx;
             if (strx == 0 || strx >= symtab->strsize) continue;
             if ((syms[s].n_type & N_TYPE) != N_SECT || syms[s].n_value == 0) continue;
 
             const char *rawName = strtab + strx;
-            if (MatchesLhtFeature(rawName)) {
+            BOOL matched = MatchesLhtFeature(rawName) || (allowAnyNameInSmallDylib && !IsNoisySystemSymbol(rawName) && strlen(rawName) >= 3);
+            if (matched) {
                 uint64_t rva = (syms[s].n_value >= textSeg->vmaddr) ? (syms[s].n_value - textSeg->vmaddr) : 0;
                 uintptr_t runtimeAddr = (uintptr_t)((intptr_t)syms[s].n_value + slide);
                 if (rva > 0) {
@@ -480,58 +481,82 @@ static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHit
                         [DynamicTargetList() addObject:item];
                     }
 
-                    [logOut appendFormat:@"• [RVA: 0x%llx] %s [%@]\n",
+                    [logOut appendFormat:@"• [%@ RVA:0x%llx] %s [%@]\n",
+                     modShort,
                      (unsigned long long)rva,
                      rawName,
                      hooked ? @"HOOKED" : (ENABLE_AUTO_HOOK_OFFSETS ? @"SKIP" : @"READY")];
-                    hits++;
+                    (*hits)++;
                 }
             }
         }
-    } else {
-        [logOut appendString:@"  (Symbol C/C++ bị strip hoặc không nằm ở symtab công khai)\n"];
     }
 
-    if (imgName) {
-        unsigned int outCount = 0;
-        const char **classNames = objc_copyClassNamesForImage(imgName, &outCount);
-        if (classNames && outCount > 0) {
-            for (unsigned int i = 0; i < outCount && hits < (MAX_SCAN_LOG_ENTRIES / 2); i++) {
-                const char *cname = classNames[i];
-                if (!cname) continue;
-                if (MatchesLhtFeature(cname)) {
-                    Class cls = objc_getClass(cname);
-                    IMP impPtr = cls ? class_getMethodImplementation(cls, @selector(description)) : NULL;
-                    uint64_t rva = 0;
-                    uintptr_t rtAddr = (uintptr_t)impPtr;
-                    uintptr_t effectiveBase = ComputeEffectiveBase((uint32_t)g_baseImageIndex);
-                    if (rtAddr > effectiveBase && g_textSize > 0 && (rtAddr - effectiveBase) < g_textSize) {
-                        rva = (uint64_t)(rtAddr - effectiveBase);
-                    }
+    unsigned int outCount = 0;
+    const char **classNames = objc_copyClassNamesForImage(imgName, &outCount);
+    if (classNames && outCount > 0) {
+        uint64_t textVmAddr = 0;
+        uint64_t tSize = GetImageTextSize(imageIndex, &textVmAddr);
+        uintptr_t effBase = (textVmAddr != 0) ? (uintptr_t)((intptr_t)textVmAddr + slide) : (uintptr_t)mh;
 
-                    DiscoveredFpsTarget *item = [[DiscoveredFpsTarget alloc] init];
-                    item.rva = rva;
-                    item.runtimeAddr = rtAddr;
-                    item.rawName = [NSString stringWithUTF8String:cname] ?: @"ObjCClass";
-                    item.title = MakeShortButtonTitle(cname, DynamicTargetList().count);
-                    BOOL hooked = TryAutoHookTarget(item);
-
-                    if (DynamicTargetList().count < MAX_DYNAMIC_MOD_BUTTONS) {
-                        [DynamicTargetList() addObject:item];
-                    }
-
-                    [logOut appendFormat:@"• [ObjC: 0x%llx] %s [%@]\n",
-                     (unsigned long long)rva,
-                     cname,
-                     hooked ? @"HOOKED" : @"READY"];
-                    hits++;
+        for (unsigned int i = 0; i < outCount && *hits < (MAX_SCAN_LOG_ENTRIES / 2); i++) {
+            const char *cname = classNames[i];
+            if (!cname) continue;
+            BOOL matched = MatchesLhtFeature(cname) || (allowAnyNameInSmallDylib && !IsNoisySystemSymbol(cname) && strlen(cname) >= 3);
+            if (matched) {
+                Class cls = objc_getClass(cname);
+                IMP impPtr = cls ? class_getMethodImplementation(cls, @selector(description)) : NULL;
+                uint64_t rva = 0;
+                uintptr_t rtAddr = (uintptr_t)impPtr;
+                if (rtAddr > effBase && tSize > 0 && (rtAddr - effBase) < tSize) {
+                    rva = (uint64_t)(rtAddr - effBase);
                 }
+
+                DiscoveredFpsTarget *item = [[DiscoveredFpsTarget alloc] init];
+                item.rva = rva;
+                item.runtimeAddr = rtAddr;
+                item.rawName = [NSString stringWithUTF8String:cname] ?: @"ObjCClass";
+                item.title = MakeShortButtonTitle(cname, DynamicTargetList().count);
+                BOOL hooked = TryAutoHookTarget(item);
+
+                if (DynamicTargetList().count < MAX_DYNAMIC_MOD_BUTTONS) {
+                    [DynamicTargetList() addObject:item];
+                }
+
+                [logOut appendFormat:@"• [%@ ObjC:0x%llx] %s [%@]\n",
+                 modShort,
+                 (unsigned long long)rva,
+                 cname,
+                 hooked ? @"HOOKED" : @"READY"];
+                (*hits)++;
             }
-            free(classNames);
+        }
+        free(classNames);
+    }
+}
+
+__attribute__((unused))
+static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHits) {
+    int hits = 0;
+    [logOut appendString:@"[RVA & HÀM LÀNG HẢI TẶC]\n"];
+
+    if (g_baseImageIndex >= 0) {
+        ScanSingleImageSymbolsAndClasses((uint32_t)g_baseImageIndex, NO, logOut, &hits);
+    }
+
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count && hits < (MAX_SCAN_LOG_ENTRIES / 2); i++) {
+        if ((int32_t)i == g_baseImageIndex) continue;
+        const char *name = _dyld_get_image_name(i);
+        if (!name || IsAppleSystemImagePath(name)) continue;
+        if (strcasestr(name, "KS.dylib") != NULL) {
+            ScanSingleImageSymbolsAndClasses(i, YES, logOut, &hits);
         }
     }
 
-    if (hits == 0) [logOut appendString:@"  (Không có symbol/class logic khớp bộ lọc hiện tại)\n"];
+    if (hits == 0) {
+        [logOut appendString:@"  (Không có symbol/class logic khớp bộ lọc ở module chính hoặc KS.dylib)\n"];
+    }
     *outRvaHits = hits;
 }
 
@@ -1121,7 +1146,7 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 - (void)triggerAutoFind {
-    self.rvaLogTextView.text = @"Đang quét module game, Obj-C/RVA & tài nguyên...";
+    self.rvaLogTextView.text = @"Đang quét module game, KS.dylib, Obj-C/RVA & tài nguyên...";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         RunLhtAutoDiscovery();
         dispatch_async(dispatch_get_main_queue(), ^{
