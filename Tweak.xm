@@ -10,6 +10,7 @@
 #import <stdbool.h>
 #import <sys/utsname.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 
 #if defined(__has_include)
@@ -78,7 +79,7 @@ static int g_foundScriptCount = 0;
 static int g_hookedOffsetCount = 0;
 
 static NSString *g_runtimeReportStr = @"Làng Hải Tặc • Sẵn sàng quét Runtime & đẻ nút";
-static NSString *g_rvaLogStr = @"Bấm [Quét & Hook] để quét RVA/tên hàm/script của Làng Hải Tặc và tự sinh nút...";
+static NSString *g_rvaLogStr = @"Bấm [Quét & Hook] để quét module chính, Obj-C/RVA và tài nguyên game...";
 static NSMutableArray<DiscoveredFpsTarget *> *g_dynamicTargets = nil;
 
 __attribute__((unused))
@@ -185,7 +186,9 @@ static BOOL MatchesLhtFeature(const char *str) {
             strcasestr(str, "mp") || strcasestr(str, "speed") || strcasestr(str, "move") ||
             strcasestr(str, "pos") || strcasestr(str, "player") || strcasestr(str, "enemy") ||
             strcasestr(str, "boss") || strcasestr(str, "pet") || strcasestr(str, "ship") ||
-            strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role"));
+            strcasestr(str, "quest") || strcasestr(str, "item") || strcasestr(str, "role") ||
+            strcasestr(str, "game") || strcasestr(str, "pirate") || strcasestr(str, "sea") ||
+            strcasestr(str, "map") || strcasestr(str, "bag") || strcasestr(str, "guild"));
 }
 
 __attribute__((unused))
@@ -198,25 +201,49 @@ static NSString *ShortModuleNameFromPath(const char *path, NSString *fallback) {
 }
 
 __attribute__((unused))
-static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
+static uint64_t GetImageTextSize(uint32_t imageIndex, uint64_t *outTextVmAddr) {
     const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(imageIndex);
-    intptr_t slide = _dyld_get_image_vmaddr_slide(imageIndex);
     if (!header) return 0;
 
-    uint64_t textVmAddr = 0;
     const uint8_t *cmdPtr = (const uint8_t *)(header + 1);
     for (uint32_t i = 0; i < header->ncmds; i++) {
         const struct load_command *lc = (const struct load_command *)cmdPtr;
         if (lc->cmd == LC_SEGMENT_64) {
             const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
             if (strncmp(seg->segname, "__TEXT", 6) == 0) {
-                textVmAddr = seg->vmaddr;
-                g_textSize = seg->vmsize;
-                break;
+                if (outTextVmAddr) *outTextVmAddr = seg->vmaddr;
+                return seg->vmsize;
             }
         }
         cmdPtr += lc->cmdsize;
     }
+    return 0;
+}
+
+__attribute__((unused))
+static BOOL IsAppleSystemImagePath(const char *path) {
+    if (!path) return YES;
+    if (strncmp(path, "/System/", 8) == 0 ||
+        strncmp(path, "/usr/lib/", 9) == 0 ||
+        strncmp(path, "/Developer/", 11) == 0 ||
+        strstr(path, "/CoreSimulator/") != NULL ||
+        strstr(path, "/Frameworks/UIKit.framework/") != NULL ||
+        strstr(path, "/Frameworks/Foundation.framework/") != NULL ||
+        strstr(path, "/Frameworks/CoreFoundation.framework/") != NULL ||
+        strstr(path, "/Frameworks/Metal") != NULL) {
+        return YES;
+    }
+    return NO;
+}
+
+__attribute__((unused))
+static uintptr_t ComputeEffectiveBase(uint32_t imageIndex) {
+    const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(imageIndex);
+    intptr_t slide = _dyld_get_image_vmaddr_slide(imageIndex);
+    if (!header) return 0;
+
+    uint64_t textVmAddr = 0;
+    g_textSize = GetImageTextSize(imageIndex, &textVmAddr);
 
     if (textVmAddr != 0) return (uintptr_t)((intptr_t)textVmAddr + slide);
     return (uintptr_t)header;
@@ -226,21 +253,43 @@ __attribute__((unused))
 static uintptr_t DetectGameBase(void) {
     uint32_t count = _dyld_image_count();
     int32_t chosenIdx = 0;
-    NSString *bundleExe = [[NSBundle mainBundle] executablePath];
-    NSString *exeName = bundleExe ? [bundleExe lastPathComponent] : nil;
+    uint64_t bestNonLauncherSize = 0;
+    int32_t bestNonLauncherIdx = -1;
+    uint64_t bestAnyAppSize = 0;
+    int32_t bestAnyAppIdx = -1;
+
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
 
     for (uint32_t i = 0; i < count; i++) {
         const char *name = _dyld_get_image_name(i);
-        if (!name) continue;
-        if (strstr(name, "UnityFramework") || strcasestr(name, "conch") ||
-            (exeName.length > 0 && strcasestr(name, [exeName UTF8String]) != NULL)) {
+        if (!name || IsAppleSystemImagePath(name)) continue;
+
+        uint64_t tSize = GetImageTextSize(i, NULL);
+        if (strstr(name, "UnityFramework") || strcasestr(name, "conch")) {
             chosenIdx = (int32_t)i;
             break;
         }
+
+        BOOL isInAppBundle = (bundlePath.length > 0 && strncmp(name, [bundlePath UTF8String], strlen([bundlePath UTF8String])) == 0);
+        if (isInAppBundle) {
+            if (tSize > bestAnyAppSize) {
+                bestAnyAppSize = tSize;
+                bestAnyAppIdx = (int32_t)i;
+            }
+            if (strcasestr(name, "IOSLauncher") == NULL && tSize > bestNonLauncherSize) {
+                bestNonLauncherSize = tSize;
+                bestNonLauncherIdx = (int32_t)i;
+            }
+        }
+    }
+
+    if (chosenIdx == 0) {
+        if (bestNonLauncherIdx >= 0) chosenIdx = bestNonLauncherIdx;
+        else if (bestAnyAppIdx >= 0) chosenIdx = bestAnyAppIdx;
     }
 
     const char *chosenName = _dyld_get_image_name((uint32_t)chosenIdx);
-    g_baseNameStr = ShortModuleNameFromPath(chosenName, @"Làng Hải Tặc");
+    g_baseNameStr = ShortModuleNameFromPath(chosenName, @"LANGHAITAC");
     g_baseImageIndex = chosenIdx;
     return ComputeEffectiveBase((uint32_t)chosenIdx);
 }
@@ -294,12 +343,13 @@ static NSString *MakeShortButtonTitle(const char *rawName, NSInteger index) {
 }
 
 // ============================================================================
-// 4. QUÉT RUNTIME RVA, METADATA & SCRIPTS
+// 4. QUÉT RUNTIME RVA, OBJ-C CLASSES & SCRIPTS / ASSETS
 // ============================================================================
 __attribute__((unused))
 static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHits) {
     if (g_baseImageIndex < 0) return;
 
+    const char *imgName = _dyld_get_image_name((uint32_t)g_baseImageIndex);
     const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header((uint32_t)g_baseImageIndex);
     intptr_t slide = _dyld_get_image_vmaddr_slide((uint32_t)g_baseImageIndex);
     if (!mh) return;
@@ -320,48 +370,88 @@ static void ScanLhtSymtabAndSpawnTargets(NSMutableString *logOut, int *outRvaHit
         cmdPtr += lc->cmdsize;
     }
 
-    if (!symtab || !linkedit || !textSeg) {
-        [logOut appendString:@"[RVA/SYM] Không có bảng symbol công khai (đã strip).\n"];
-        return;
-    }
-
-    uintptr_t linkeditBase = (uintptr_t)linkedit->vmaddr + (uintptr_t)slide - (uintptr_t)linkedit->fileoff;
-    const struct nlist_64 *syms = (const struct nlist_64 *)(linkeditBase + symtab->symoff);
-    const char *strtab = (const char *)(linkeditBase + symtab->stroff);
-
     int hits = 0;
     [logOut appendString:@"[RVA & HÀM LÀNG HẢI TẶC]\n"];
-    for (uint32_t s = 0; s < symtab->nsyms && hits < (MAX_SCAN_LOG_ENTRIES / 2); s++) {
-        uint32_t strx = syms[s].n_un.n_strx;
-        if (strx == 0 || strx >= symtab->strsize) continue;
-        if ((syms[s].n_type & N_TYPE) != N_SECT || syms[s].n_value == 0) continue;
 
-        const char *rawName = strtab + strx;
-        if (MatchesLhtFeature(rawName)) {
-            uint64_t rva = (syms[s].n_value >= textSeg->vmaddr) ? (syms[s].n_value - textSeg->vmaddr) : 0;
-            uintptr_t runtimeAddr = (uintptr_t)((intptr_t)syms[s].n_value + slide);
-            if (rva > 0) {
-                DiscoveredFpsTarget *item = [[DiscoveredFpsTarget alloc] init];
-                item.rva = rva;
-                item.runtimeAddr = runtimeAddr;
-                item.rawName = [NSString stringWithUTF8String:rawName] ?: @"UnknownSym";
-                item.title = MakeShortButtonTitle(rawName, DynamicTargetList().count);
-                BOOL hooked = TryAutoHookTarget(item);
+    if (symtab && linkedit && textSeg) {
+        uintptr_t linkeditBase = (uintptr_t)linkedit->vmaddr + (uintptr_t)slide - (uintptr_t)linkedit->fileoff;
+        const struct nlist_64 *syms = (const struct nlist_64 *)(linkeditBase + symtab->symoff);
+        const char *strtab = (const char *)(linkeditBase + symtab->stroff);
 
-                if (DynamicTargetList().count < MAX_DYNAMIC_MOD_BUTTONS) {
-                    [DynamicTargetList() addObject:item];
+        for (uint32_t s = 0; s < symtab->nsyms && hits < (MAX_SCAN_LOG_ENTRIES / 2); s++) {
+            uint32_t strx = syms[s].n_un.n_strx;
+            if (strx == 0 || strx >= symtab->strsize) continue;
+            if ((syms[s].n_type & N_TYPE) != N_SECT || syms[s].n_value == 0) continue;
+
+            const char *rawName = strtab + strx;
+            if (MatchesLhtFeature(rawName)) {
+                uint64_t rva = (syms[s].n_value >= textSeg->vmaddr) ? (syms[s].n_value - textSeg->vmaddr) : 0;
+                uintptr_t runtimeAddr = (uintptr_t)((intptr_t)syms[s].n_value + slide);
+                if (rva > 0) {
+                    DiscoveredFpsTarget *item = [[DiscoveredFpsTarget alloc] init];
+                    item.rva = rva;
+                    item.runtimeAddr = runtimeAddr;
+                    item.rawName = [NSString stringWithUTF8String:rawName] ?: @"UnknownSym";
+                    item.title = MakeShortButtonTitle(rawName, DynamicTargetList().count);
+                    BOOL hooked = TryAutoHookTarget(item);
+
+                    if (DynamicTargetList().count < MAX_DYNAMIC_MOD_BUTTONS) {
+                        [DynamicTargetList() addObject:item];
+                    }
+
+                    [logOut appendFormat:@"• [RVA: 0x%llx] %s [%@]\n",
+                     (unsigned long long)rva,
+                     rawName,
+                     hooked ? @"HOOKED" : (ENABLE_AUTO_HOOK_OFFSETS ? @"SKIP" : @"READY")];
+                    hits++;
                 }
-
-                [logOut appendFormat:@"• [RVA: 0x%llx] %s [%@]\n",
-                 (unsigned long long)rva,
-                 rawName,
-                 hooked ? @"HOOKED" : (ENABLE_AUTO_HOOK_OFFSETS ? @"SKIP" : @"READY")];
-                hits++;
             }
+        }
+    } else {
+        [logOut appendString:@"  (Symbol C/C++ bị strip hoặc không nằm ở symtab công khai)\n"];
+    }
+
+    // Quét bổ sung Obj-C class & method trong module đã chọn
+    if (imgName) {
+        unsigned int outCount = 0;
+        const char **classNames = objc_copyClassNamesForImage(imgName, &outCount);
+        if (classNames && outCount > 0) {
+            for (unsigned int i = 0; i < outCount && hits < (MAX_SCAN_LOG_ENTRIES / 2); i++) {
+                const char *cname = classNames[i];
+                if (!cname) continue;
+                if (MatchesLhtFeature(cname)) {
+                    Class cls = objc_getClass(cname);
+                    IMP impPtr = cls ? class_getMethodImplementation(cls, @selector(description)) : NULL;
+                    uint64_t rva = 0;
+                    uintptr_t rtAddr = (uintptr_t)impPtr;
+                    uintptr_t effectiveBase = ComputeEffectiveBase((uint32_t)g_baseImageIndex);
+                    if (rtAddr > effectiveBase && g_textSize > 0 && (rtAddr - effectiveBase) < g_textSize) {
+                        rva = (uint64_t)(rtAddr - effectiveBase);
+                    }
+
+                    DiscoveredFpsTarget *item = [[DiscoveredFpsTarget alloc] init];
+                    item.rva = rva;
+                    item.runtimeAddr = rtAddr;
+                    item.rawName = [NSString stringWithUTF8String:cname] ?: @"ObjCClass";
+                    item.title = MakeShortButtonTitle(cname, DynamicTargetList().count);
+                    BOOL hooked = TryAutoHookTarget(item);
+
+                    if (DynamicTargetList().count < MAX_DYNAMIC_MOD_BUTTONS) {
+                        [DynamicTargetList() addObject:item];
+                    }
+
+                    [logOut appendFormat:@"• [ObjC: 0x%llx] %s [%@]\n",
+                     (unsigned long long)rva,
+                     cname,
+                     hooked ? @"HOOKED" : @"READY"];
+                    hits++;
+                }
+            }
+            free(classNames);
         }
     }
 
-    if (hits == 0) [logOut appendString:@"  (Không có symbol khớp bộ lọc hiện tại)\n"];
+    if (hits == 0) [logOut appendString:@"  (Không có symbol/class khớp bộ lọc hiện tại)\n"];
     *outRvaHits = hits;
 }
 
@@ -393,7 +483,8 @@ static void ScanLhtMetadataNames(NSMutableString *logOut, int *outMetaHits) {
     }
 
     if (!metaPath) {
-        [logOut appendString:@"[METADATA] Không có global-metadata.dat.\n"];
+        [logOut appendString:@"[METADATA] Không có global-metadata.dat (game không dùng IL2CPP metadata chuẩn).\n"];
+        *outMetaHits = 0;
         return;
     }
 
@@ -446,36 +537,52 @@ static void ScanLhtMetadataNames(NSMutableString *logOut, int *outMetaHits) {
 
 __attribute__((unused))
 static void ScanLhtScripts(NSMutableString *logOut, int *outScriptHits) {
+    NSFileManager *fm = [NSFileManager defaultManager];
     NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
-    NSDirectoryEnumerator *enumerator = [[NSFileManager defaultManager] enumeratorAtPath:bundlePath];
-    int hits = 0;
+    NSString *docPath = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: @"";
+    NSSet<NSString *> *interestingExts = [NSSet setWithArray:@[
+        @"js", @"lua", @"json", @"xml", @"plist", @"dat", @"bin", @"bundle", @"zip", @"txt", @"bytes", @"cfg", @"ini"
+    ]];
 
+    int hits = 0;
     [logOut appendString:@"[SCRIPTS / ASSETS]\n"];
-    for (NSString *relPath in enumerator) {
-        NSString *ext = [[relPath pathExtension] lowercaseString];
-        if ([ext isEqualToString:@"js"] || [ext isEqualToString:@"lua"]) {
-            NSString *fullPath = [bundlePath stringByAppendingPathComponent:relPath];
-            NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:fullPath error:nil];
-            unsigned long long fsize = [attrs fileSize];
-            [logOut appendFormat:@"  * %@ (%.2f KB)\n", [relPath lastPathComponent], (double)fsize / 1024.0];
-            hits++;
-            if (hits >= 25) break;
+
+    NSArray<NSString *> *roots = @[bundlePath, docPath];
+    for (NSString *root in roots) {
+        if (root.length == 0 || ![fm fileExistsAtPath:root]) continue;
+        NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:root];
+        for (NSString *relPath in enumerator) {
+            NSString *ext = [[relPath pathExtension] lowercaseString];
+            if ([interestingExts containsObject:ext]) {
+                NSString *fullPath = [root stringByAppendingPathComponent:relPath];
+                NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+                unsigned long long fsize = [attrs fileSize];
+                [logOut appendFormat:@"  * %@ (%.2f KB)\n", [relPath lastPathComponent], (double)fsize / 1024.0];
+                hits++;
+                if (hits >= 25) break;
+            }
         }
+        if (hits >= 25) break;
+    }
+
+    if (hits == 0) {
+        [logOut appendString:@"  (Không thấy file script/asset lẻ — dữ liệu có thể nằm trong package/binary)\n"];
     }
     *outScriptHits = hits;
 }
 
 __attribute__((unused))
 static void RunLhtAutoDiscovery(void) {
-    if (g_base == 0) g_base = DetectGameBase();
+    g_base = DetectGameBase();
     [DynamicTargetList() removeAllObjects];
     g_hookedOffsetCount = 0;
 
     NSMutableString *logBuilder = [NSMutableString string];
-    [logBuilder appendFormat:@"=== LÀNG HẢI TẶC SCANNER ===\nModule: %@ (#%d) | Base: 0x%lx | AutoHook: %s\n\n",
+    [logBuilder appendFormat:@"=== LÀNG HẢI TẶC SCANNER ===\nModule: %@ (#%d) | Base: 0x%lx | Size: 0x%llx\nAutoHook: %s\n\n",
      g_baseNameStr,
      g_baseImageIndex,
      (unsigned long)g_base,
+     (unsigned long long)g_textSize,
      ENABLE_AUTO_HOOK_OFFSETS ? "ON" : "SAFE_OFF"];
 
     int rvaHits = 0;
@@ -492,10 +599,11 @@ static void RunLhtAutoDiscovery(void) {
     g_foundMetaCount = metaHits;
     g_foundScriptCount = scriptHits;
     g_rvaLogStr = [logBuilder copy];
-    g_runtimeReportStr = [NSString stringWithFormat:@"Base: 0x%lx | RVA: %d | Hook: %d | Nút: %lu",
+    g_runtimeReportStr = [NSString stringWithFormat:@"%@ (#%d) • Base: 0x%lx | Hit: %d | Nút: %lu",
+                          g_baseNameStr,
+                          g_baseImageIndex,
                           (unsigned long)g_base,
-                          g_foundRvaCount,
-                          g_hookedOffsetCount,
+                          g_foundRvaCount + g_foundMetaCount + g_foundScriptCount,
                           (unsigned long)DynamicTargetList().count];
 }
 
@@ -530,7 +638,7 @@ static NSString *CurrentGameVersion(void) {
 __attribute__((unused))
 static NSString *CurrentGameTitle(void) {
     NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
-    NSString *title = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"LÀNG HẢI TẶC");
+    NSString *title = info[@"CFBundleDisplayName"] ?: (info[@"CFBundleName"] ?: @"LANGHAITAC");
     return [title uppercaseString];
 }
 
@@ -898,7 +1006,7 @@ static UIImage *HomeTabPngIcon(void) {
     UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     self.homeInfoColumn.hidden = YES; self.modControlsColumn.hidden = NO; self.modRvaLogColumn.hidden = NO;
     self.modTabBtn.backgroundColor = purpleDeep; self.modTabBtn.layer.borderWidth = 1.0; self.modTabBtn.layer.borderColor = purpleAccent.CGColor;
-    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.modTabBtn.layer.borderWidth = 0.0;
+    self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9]; self.homeTabBtn.layer.borderWidth = 0.0;
     [self rebuildSpawnedFeatureButtons];
     self.rvaLogTextView.text = g_rvaLogStr;
 }
@@ -914,7 +1022,7 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 - (void)triggerAutoFind {
-    self.rvaLogTextView.text = @"Đang quét runtime Làng Hải Tặc & đẻ nút chức năng...";
+    self.rvaLogTextView.text = @"Đang quét module game, Obj-C/RVA & tài nguyên...";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         RunLhtAutoDiscovery();
         dispatch_async(dispatch_get_main_queue(), ^{
