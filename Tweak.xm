@@ -170,12 +170,12 @@ static BOOL IsNoisySystemSymbol(const char *s) {
     if (strncasecmp(s, "OAL", 3) == 0 ||
         strncasecmp(s, "AL", 2) == 0 ||
         strncasecmp(s, "CCAction", 8) == 0 ||
-        strncmp(s, "UI", 2) == 0 ||
-        strncmp(s, "NS", 2) == 0 ||
-        strncmp(s, "CA", 2) == 0 ||
-        strncmp(s, "CG", 2) == 0 ||
-        strncmp(s, "SK", 2) == 0 ||
-        strncmp(s, "MTK", 3) == 0 ||
+        strncasecmp(s, "UI", 2) == 0 ||
+        strncasecmp(s, "NS", 2) == 0 ||
+        strncasecmp(s, "CA", 2) == 0 ||
+        strncasecmp(s, "CG", 2) == 0 ||
+        strncasecmp(s, "SK", 2) == 0 ||
+        strncasecmp(s, "MTK", 3) == 0 ||
         strncmp(s, "_", 1) == 0) return YES;
     if (strcasestr(s, "webrtc") != NULL || strcasestr(s, "std::__1") != NULL ||
         strcasestr(s, "char_traits") != NULL || strcasestr(s, "BlockCache") != NULL ||
@@ -267,7 +267,7 @@ static NSString *InferFunctionalPrefix(const char *rawName) {
         return @"FPS/Gun";
     }
     if (strcasestr(rawName, "scope") || ContainsKeywordToken(rawName, "fov") || strcasestr(rawName, "camera") ||
-        strcasestr(rawName, "radar") || ContainsKeywordToken(rawName, "esp")) {
+        strcasestr(rawName, "radar") || strcasestr(rawName, "esp")) {
         return @"FPS/View";
     }
 
@@ -887,30 +887,30 @@ static UIImage *HomeTabPngIcon(void) {
 @end
 
 @interface UniversalModUI : NSObject
-@property (nonatomic, strong) UniversalModPassthroughWin *win;
-@property (nonatomic, strong) UIButton *menuBtn;
-@property (nonatomic, strong) UIView *panel;
-@property (nonatomic, strong) UILabel *leftTitleLbl;
-@property (nonatomic, strong) UILabel *centerGameLbl;
-@property (nonatomic, strong) UIButton *closeBtn;
-@property (nonatomic, strong) UIButton *resetBtn;
-@property (nonatomic, strong) UIView *dividerTop;
-@property (nonatomic, strong) UIView *leftCol;
+@property (nonatomic, strong) UniversalModPassthroughWin *overlayWin;
+@property (nonatomic, strong) UIButton *floatingMenuBtn;
+@property (nonatomic, strong) UIView *menuPanel;
+@property (nonatomic, strong) UILabel *headerBrandLbl;
+@property (nonatomic, strong) UILabel *headerGameTitleLbl;
+@property (nonatomic, strong) UIButton *closePanelBtn;
+@property (nonatomic, strong) UIButton *resetGuestBtn;
+@property (nonatomic, strong) UIView *headerDivider;
+@property (nonatomic, strong) UIView *navContainer;
 @property (nonatomic, strong) UIButton *homeTabBtn;
-@property (nonatomic, strong) UIButton *modTabBtn;
-@property (nonatomic, strong) UIView *homeInfoColumn;
-@property (nonatomic, strong) UILabel *infoTitle;
-@property (nonatomic, strong) UILabel *homeStatusLabel;
-@property (nonatomic, strong) UIView *modControlsColumn;
-@property (nonatomic, strong) UIView *modRvaLogColumn;
-@property (nonatomic, strong) UIButton *filterBtn;
-@property (nonatomic, strong) UIButton *scanNowBtn;
-@property (nonatomic, strong) UILabel *spawnLbl;
+@property (nonatomic, strong) UIButton *scanTabBtn;
+@property (nonatomic, strong) UIView *homeInfoView;
+@property (nonatomic, strong) UILabel *homeSectionLbl;
+@property (nonatomic, strong) UILabel *homeDetailsLbl;
+@property (nonatomic, strong) UIView *scanControlsView;
+@property (nonatomic, strong) UIView *scanLogView;
+@property (nonatomic, strong) UIButton *filterModeBtn;
+@property (nonatomic, strong) UIButton *runScanBtn;
+@property (nonatomic, strong) UILabel *spawnedSectionLbl;
 @property (nonatomic, strong) UIScrollView *spawnedButtonsScroll;
-@property (nonatomic, strong) UIButton *copyLogBtn;
-@property (nonatomic, strong) UILabel *logTitle;
-@property (nonatomic, strong) UITextView *rvaLogTextView;
-@property (nonatomic, assign) BOOL isModTabActive;
+@property (nonatomic, strong) UIButton *exportLogBtn;
+@property (nonatomic, strong) UILabel *logSectionLbl;
+@property (nonatomic, strong) UITextView *rvaLogView;
+@property (nonatomic, assign) BOOL isScanTabActive;
 + (instancetype)shared;
 - (void)setup;
 - (void)relayoutForCurrentScreen;
@@ -949,23 +949,23 @@ static UIImage *HomeTabPngIcon(void) {
 }
 
 - (void)clampMenuButtonToBounds:(CGRect)bounds {
-    if (!self.menuBtn) return;
-    CGFloat btnW = self.menuBtn.frame.size.width;
-    CGFloat btnH = self.menuBtn.frame.size.height;
+    if (!self.floatingMenuBtn) return;
+    CGFloat btnW = self.floatingMenuBtn.frame.size.width;
+    CGFloat btnH = self.floatingMenuBtn.frame.size.height;
     CGFloat minX = 10.0;
     CGFloat minY = 36.0;
     CGFloat maxX = MAX(minX, bounds.size.width - btnW - 10.0);
     CGFloat maxY = MAX(minY, bounds.size.height - btnH - 24.0);
-    CGFloat x = MIN(MAX(minX, self.menuBtn.frame.origin.x), maxX);
-    CGFloat y = MIN(MAX(minY, self.menuBtn.frame.origin.y), maxY);
-    self.menuBtn.frame = CGRectMake(x, y, btnW, btnH);
+    CGFloat x = MIN(MAX(minX, self.floatingMenuBtn.frame.origin.x), maxX);
+    CGFloat y = MIN(MAX(minY, self.floatingMenuBtn.frame.origin.y), maxY);
+    self.floatingMenuBtn.frame = CGRectMake(x, y, btnW, btnH);
 }
 
 - (void)relayoutForCurrentScreen {
-    if (!self.win || !self.panel) return;
+    if (!self.overlayWin || !self.menuPanel) return;
     CGRect bounds = [self currentScreenBounds];
-    self.win.frame = bounds;
-    self.win.rootViewController.view.frame = bounds;
+    self.overlayWin.frame = bounds;
+    self.overlayWin.rootViewController.view.frame = bounds;
     [self clampMenuButtonToBounds:bounds];
 
     BOOL isPortrait = (bounds.size.height > bounds.size.width);
@@ -978,110 +978,107 @@ static UIImage *HomeTabPngIcon(void) {
 
     CGFloat panelX = isPortrait
         ? (bounds.size.width - panelW) * 0.5
-        : MIN(MAX(8.0, self.menuBtn.frame.origin.x + 60.0), MAX(8.0, bounds.size.width - panelW - 8.0));
+        : MIN(MAX(8.0, self.floatingMenuBtn.frame.origin.x + 60.0), MAX(8.0, bounds.size.width - panelW - 8.0));
     CGFloat panelY = isPortrait
         ? MIN(MAX(64.0, (bounds.size.height - panelH) * 0.5), MAX(64.0, bounds.size.height - panelH - 20.0))
         : MIN(MAX(12.0, (bounds.size.height - panelH) * 0.5), MAX(12.0, bounds.size.height - panelH - 12.0));
 
-    self.panel.frame = CGRectMake(panelX, panelY, panelW, panelH);
+    self.menuPanel.frame = CGRectMake(panelX, panelY, panelW, panelH);
 
-    // Header
-    self.leftTitleLbl.frame = CGRectMake(12, 8, 95, 22);
-    self.closeBtn.frame = CGRectMake(panelW - 34, 8, 24, 22);
-    self.resetBtn.frame = CGRectMake(panelW - 120, 8, 80, 22);
+    self.headerBrandLbl.frame = CGRectMake(12, 8, 95, 22);
+    self.closePanelBtn.frame = CGRectMake(panelW - 34, 8, 24, 22);
+    self.resetGuestBtn.frame = CGRectMake(panelW - 120, 8, 80, 22);
     CGFloat centerX = 108.0;
     CGFloat centerW = MAX(60.0, panelW - centerX - 126.0);
-    self.centerGameLbl.frame = CGRectMake(centerX, 8, centerW, 22);
-    self.dividerTop.frame = CGRectMake(10, 34, panelW - 20, 1);
+    self.headerGameTitleLbl.frame = CGRectMake(centerX, 8, centerW, 22);
+    self.headerDivider.frame = CGRectMake(10, 34, panelW - 20, 1);
 
     CGFloat bodyY = 42.0;
     CGFloat bodyH = panelH - bodyY - 10.0;
 
     if (isPortrait) {
-        // Bố cục màn hình dọc: thanh tab nằm ngang phía trên, nội dung xếp dọc bên dưới
         CGFloat topTabH = 40.0;
-        self.leftCol.frame = CGRectMake(10, bodyY, panelW - 20, topTabH);
-        CGFloat tabBtnW = (self.leftCol.frame.size.width - 21.0) * 0.5;
+        self.navContainer.frame = CGRectMake(10, bodyY, panelW - 20, topTabH);
+        CGFloat tabBtnW = (self.navContainer.frame.size.width - 21.0) * 0.5;
         self.homeTabBtn.frame = CGRectMake(7, 4, tabBtnW, 32);
-        self.modTabBtn.frame = CGRectMake(14 + tabBtnW, 4, tabBtnW, 32);
+        self.scanTabBtn.frame = CGRectMake(14 + tabBtnW, 4, tabBtnW, 32);
 
         CGFloat contentY = bodyY + topTabH + 8.0;
         CGFloat contentH = MAX(120.0, panelH - contentY - 10.0);
         CGFloat contentW = panelW - 20.0;
 
-        self.homeInfoColumn.frame = CGRectMake(10, contentY, contentW, contentH);
-        self.infoTitle.frame = CGRectMake(10, 8, contentW - 20, 18);
-        self.homeStatusLabel.frame = CGRectMake(10, 30, contentW - 20, contentH - 38);
+        self.homeInfoView.frame = CGRectMake(10, contentY, contentW, contentH);
+        self.homeSectionLbl.frame = CGRectMake(10, 8, contentW - 20, 18);
+        self.homeDetailsLbl.frame = CGRectMake(10, 30, contentW - 20, contentH - 38);
 
         CGFloat gap = 8.0;
         CGFloat topControlsH = (contentH - gap) * 0.48;
         CGFloat bottomLogH = contentH - gap - topControlsH;
 
-        self.modControlsColumn.frame = CGRectMake(10, contentY, contentW, topControlsH);
-        self.modRvaLogColumn.frame = CGRectMake(10, contentY + topControlsH + gap, contentW, bottomLogH);
+        self.scanControlsView.frame = CGRectMake(10, contentY, contentW, topControlsH);
+        self.scanLogView.frame = CGRectMake(10, contentY + topControlsH + gap, contentW, bottomLogH);
 
         CGFloat halfBtnW = (contentW - 16.0) * 0.5;
-        self.filterBtn.frame = CGRectMake(6, 6, halfBtnW, 24);
-        self.scanNowBtn.frame = CGRectMake(10 + halfBtnW, 6, halfBtnW, 24);
-        self.spawnLbl.frame = CGRectMake(8, 34, contentW - 16, 14);
+        self.filterModeBtn.frame = CGRectMake(6, 6, halfBtnW, 24);
+        self.runScanBtn.frame = CGRectMake(10 + halfBtnW, 6, halfBtnW, 24);
+        self.spawnedSectionLbl.frame = CGRectMake(8, 34, contentW - 16, 14);
         self.spawnedButtonsScroll.frame = CGRectMake(6, 50, contentW - 12, MAX(36.0, topControlsH - 80.0));
-        self.copyLogBtn.frame = CGRectMake(6, topControlsH - 26, contentW - 12, 22);
+        self.exportLogBtn.frame = CGRectMake(6, topControlsH - 26, contentW - 12, 22);
 
-        self.logTitle.frame = CGRectMake(8, 6, contentW - 16, 16);
-        self.rvaLogTextView.frame = CGRectMake(6, 24, contentW - 12, MAX(40.0, bottomLogH - 28.0));
+        self.logSectionLbl.frame = CGRectMake(8, 6, contentW - 16, 16);
+        self.rvaLogView.frame = CGRectMake(6, 24, contentW - 12, MAX(40.0, bottomLogH - 28.0));
     } else {
-        // Bố cục màn hình ngang: cột tab bên trái, 2 cột nội dung bên phải
         CGFloat leftW = 74.0;
-        self.leftCol.frame = CGRectMake(10, bodyY, leftW, bodyH);
+        self.navContainer.frame = CGRectMake(10, bodyY, leftW, bodyH);
         self.homeTabBtn.frame = CGRectMake(7, 10, leftW - 14, 42);
-        self.modTabBtn.frame = CGRectMake(7, 62, leftW - 14, 42);
+        self.scanTabBtn.frame = CGRectMake(7, 62, leftW - 14, 42);
 
         CGFloat contentX = 10 + leftW + 8.0;
         CGFloat contentW = panelW - contentX - 10.0;
 
-        self.homeInfoColumn.frame = CGRectMake(contentX, bodyY, contentW, bodyH);
-        self.infoTitle.frame = CGRectMake(10, 8, contentW - 20, 18);
-        self.homeStatusLabel.frame = CGRectMake(10, 30, contentW - 20, bodyH - 38);
+        self.homeInfoView.frame = CGRectMake(contentX, bodyY, contentW, bodyH);
+        self.homeSectionLbl.frame = CGRectMake(10, 8, contentW - 20, 18);
+        self.homeDetailsLbl.frame = CGRectMake(10, 30, contentW - 20, bodyH - 38);
 
         CGFloat halfGap = 8.0;
         CGFloat modColW = (contentW - halfGap) * 0.43;
         CGFloat logColW = contentW - halfGap - modColW;
 
-        self.modControlsColumn.frame = CGRectMake(contentX, bodyY, modColW, bodyH);
-        self.modRvaLogColumn.frame = CGRectMake(contentX + modColW + halfGap, bodyY, logColW, bodyH);
+        self.scanControlsView.frame = CGRectMake(contentX, bodyY, modColW, bodyH);
+        self.scanLogView.frame = CGRectMake(contentX + modColW + halfGap, bodyY, logColW, bodyH);
 
-        self.filterBtn.frame = CGRectMake(6, 6, (modColW - 16) * 0.50, 24);
+        self.filterModeBtn.frame = CGRectMake(6, 6, (modColW - 16) * 0.50, 24);
         CGFloat scanX = 10 + (modColW - 16) * 0.50;
-        self.scanNowBtn.frame = CGRectMake(scanX, 6, modColW - scanX - 6, 24);
-        self.spawnLbl.frame = CGRectMake(8, 34, modColW - 16, 14);
+        self.runScanBtn.frame = CGRectMake(scanX, 6, modColW - scanX - 6, 24);
+        self.spawnedSectionLbl.frame = CGRectMake(8, 34, modColW - 16, 14);
         self.spawnedButtonsScroll.frame = CGRectMake(6, 50, modColW - 12, MAX(40.0, bodyH - 84.0));
-        self.copyLogBtn.frame = CGRectMake(6, bodyH - 28, modColW - 12, 22);
+        self.exportLogBtn.frame = CGRectMake(6, bodyH - 28, modColW - 12, 22);
 
-        self.logTitle.frame = CGRectMake(8, 6, logColW - 16, 16);
-        self.rvaLogTextView.frame = CGRectMake(6, 24, logColW - 12, MAX(40.0, bodyH - 30.0));
+        self.logSectionLbl.frame = CGRectMake(8, 6, logColW - 16, 16);
+        self.rvaLogView.frame = CGRectMake(6, 24, logColW - 12, MAX(40.0, bodyH - 30.0));
     }
 
     [self rebuildSpawnedFeatureButtons];
 }
 
 - (void)setup {
-    if (self.win) {
+    if (self.overlayWin) {
         [self relayoutForCurrentScreen];
-        self.win.hidden = NO;
+        self.overlayWin.hidden = NO;
         return;
     }
 
     CGRect bounds = [self currentScreenBounds];
     UIWindowScene *scene = [self activeWindowScene];
     if (scene) {
-        self.win = [[UniversalModPassthroughWin alloc] initWithWindowScene:scene];
-        self.win.frame = bounds;
+        self.overlayWin = [[UniversalModPassthroughWin alloc] initWithWindowScene:scene];
+        self.overlayWin.frame = bounds;
     } else {
-        self.win = [[UniversalModPassthroughWin alloc] initWithFrame:bounds];
+        self.overlayWin = [[UniversalModPassthroughWin alloc] initWithFrame:bounds];
     }
 
-    self.win.windowLevel = UIWindowLevelAlert + 25;
-    self.win.backgroundColor = [UIColor clearColor];
+    self.overlayWin.windowLevel = UIWindowLevelAlert + 25;
+    self.overlayWin.backgroundColor = [UIColor clearColor];
 
     UniversalModRootVC *rootVC = [[UniversalModRootVC alloc] init];
     rootVC.view.frame = bounds;
@@ -1090,80 +1087,80 @@ static UIImage *HomeTabPngIcon(void) {
     rootVC.onLayoutUpdated = ^(CGSize newSize) {
         [weakSelf relayoutForCurrentScreen];
     };
-    self.win.rootViewController = rootVC;
+    self.overlayWin.rootViewController = rootVC;
 
     UIColor *purpleAccent = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
     UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
     UIColor *blackPanelBg = [UIColor colorWithRed:0.05 green:0.04 blue:0.08 alpha:0.96];
     UIColor *blackCardBg  = [UIColor colorWithRed:0.10 green:0.07 blue:0.16 alpha:0.78];
 
-    self.menuBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.menuBtn.frame = CGRectMake(20, 68, 50, 50);
-    self.menuBtn.backgroundColor = [UIColor colorWithRed:0.04 green:0.04 blue:0.05 alpha:0.96];
-    self.menuBtn.layer.cornerRadius = 25.0;
-    self.menuBtn.layer.borderWidth = 2.0;
-    self.menuBtn.layer.borderColor = purpleAccent.CGColor;
-    [self.menuBtn setTitle:@"M" forState:UIControlStateNormal];
-    [self.menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.menuBtn.titleLabel.font = [UIFont boldSystemFontOfSize:21];
-    [self.menuBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+    self.floatingMenuBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.floatingMenuBtn.frame = CGRectMake(20, 68, 50, 50);
+    self.floatingMenuBtn.backgroundColor = [UIColor colorWithRed:0.04 green:0.04 blue:0.05 alpha:0.96];
+    self.floatingMenuBtn.layer.cornerRadius = 25.0;
+    self.floatingMenuBtn.layer.borderWidth = 2.0;
+    self.floatingMenuBtn.layer.borderColor = purpleAccent.CGColor;
+    [self.floatingMenuBtn setTitle:@"M" forState:UIControlStateNormal];
+    [self.floatingMenuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.floatingMenuBtn.titleLabel.font = [UIFont boldSystemFontOfSize:21];
+    [self.floatingMenuBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanMenu:)];
-    [self.menuBtn addGestureRecognizer:pan];
-    [rootVC.view addSubview:self.menuBtn];
+    [self.floatingMenuBtn addGestureRecognizer:pan];
+    [rootVC.view addSubview:self.floatingMenuBtn];
 
-    self.panel = [[UIView alloc] initWithFrame:CGRectZero];
-    self.panel.backgroundColor = blackPanelBg;
-    self.panel.layer.cornerRadius = 12.0;
-    self.panel.layer.borderWidth = 1.4;
-    self.panel.layer.borderColor = purpleAccent.CGColor;
-    self.panel.hidden = YES;
-    [rootVC.view addSubview:self.panel];
+    self.menuPanel = [[UIView alloc] initWithFrame:CGRectZero];
+    self.menuPanel.backgroundColor = blackPanelBg;
+    self.menuPanel.layer.cornerRadius = 12.0;
+    self.menuPanel.layer.borderWidth = 1.4;
+    self.menuPanel.layer.borderColor = purpleAccent.CGColor;
+    self.menuPanel.hidden = YES;
+    [rootVC.view addSubview:self.menuPanel];
 
-    self.leftTitleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.leftTitleLbl.text = @"UniMod";
-    self.leftTitleLbl.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
-    self.leftTitleLbl.font = [UIFont boldSystemFontOfSize:14];
-    [self.panel addSubview:self.leftTitleLbl];
+    self.headerBrandLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.headerBrandLbl.text = @"UniMod";
+    self.headerBrandLbl.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
+    self.headerBrandLbl.font = [UIFont boldSystemFontOfSize:14];
+    [self.menuPanel addSubview:self.headerBrandLbl];
 
-    self.centerGameLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.centerGameLbl.text = CurrentGameTitle();
-    self.centerGameLbl.textColor = [UIColor whiteColor];
-    self.centerGameLbl.font = [UIFont boldSystemFontOfSize:12.5];
-    self.centerGameLbl.textAlignment = NSTextAlignmentCenter;
-    self.centerGameLbl.lineBreakMode = NSLineBreakByTruncatingTail;
-    [self.panel addSubview:self.centerGameLbl];
+    self.headerGameTitleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.headerGameTitleLbl.text = CurrentGameTitle();
+    self.headerGameTitleLbl.textColor = [UIColor whiteColor];
+    self.headerGameTitleLbl.font = [UIFont boldSystemFontOfSize:12.5];
+    self.headerGameTitleLbl.textAlignment = NSTextAlignmentCenter;
+    self.headerGameTitleLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.menuPanel addSubview:self.headerGameTitleLbl];
 
-    self.closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.closeBtn.backgroundColor = [UIColor colorWithRed:0.22 green:0.08 blue:0.34 alpha:0.95];
-    self.closeBtn.layer.cornerRadius = 6.0;
-    self.closeBtn.layer.borderWidth = 1.0;
-    self.closeBtn.layer.borderColor = purpleAccent.CGColor;
-    [self.closeBtn setTitle:@"X" forState:UIControlStateNormal];
-    [self.closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
-    [self.closeBtn addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:self.closeBtn];
+    self.closePanelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.closePanelBtn.backgroundColor = [UIColor colorWithRed:0.22 green:0.08 blue:0.34 alpha:0.95];
+    self.closePanelBtn.layer.cornerRadius = 6.0;
+    self.closePanelBtn.layer.borderWidth = 1.0;
+    self.closePanelBtn.layer.borderColor = purpleAccent.CGColor;
+    [self.closePanelBtn setTitle:@"X" forState:UIControlStateNormal];
+    [self.closePanelBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.closePanelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    [self.closePanelBtn addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
+    [self.menuPanel addSubview:self.closePanelBtn];
 
-    self.resetBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.resetBtn.backgroundColor = purpleDeep;
-    self.resetBtn.layer.cornerRadius = 6.0;
-    self.resetBtn.layer.borderWidth = 1.0;
-    self.resetBtn.layer.borderColor = purpleAccent.CGColor;
-    [self.resetBtn setTitle:@"Reset Khách" forState:UIControlStateNormal];
-    [self.resetBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.resetBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
-    [self.resetBtn addTarget:self action:@selector(handleResetGuest) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:self.resetBtn];
+    self.resetGuestBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.resetGuestBtn.backgroundColor = purpleDeep;
+    self.resetGuestBtn.layer.cornerRadius = 6.0;
+    self.resetGuestBtn.layer.borderWidth = 1.0;
+    self.resetGuestBtn.layer.borderColor = purpleAccent.CGColor;
+    [self.resetGuestBtn setTitle:@"Reset Khách" forState:UIControlStateNormal];
+    [self.resetGuestBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.resetGuestBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
+    [self.resetGuestBtn addTarget:self action:@selector(handleResetGuest) forControlEvents:UIControlEventTouchUpInside];
+    [self.menuPanel addSubview:self.resetGuestBtn];
 
-    self.dividerTop = [[UIView alloc] initWithFrame:CGRectZero];
-    self.dividerTop.backgroundColor = [UIColor colorWithRed:0.45 green:0.22 blue:0.75 alpha:0.55];
-    [self.panel addSubview:self.dividerTop];
+    self.headerDivider = [[UIView alloc] initWithFrame:CGRectZero];
+    self.headerDivider.backgroundColor = [UIColor colorWithRed:0.45 green:0.22 blue:0.75 alpha:0.55];
+    [self.menuPanel addSubview:self.headerDivider];
 
-    self.leftCol = [[UIView alloc] initWithFrame:CGRectZero];
-    self.leftCol.backgroundColor = blackCardBg;
-    self.leftCol.layer.cornerRadius = 8.0;
-    [self.panel addSubview:self.leftCol];
+    self.navContainer = [[UIView alloc] initWithFrame:CGRectZero];
+    self.navContainer.backgroundColor = blackCardBg;
+    self.navContainer.layer.cornerRadius = 8.0;
+    [self.menuPanel addSubview:self.navContainer];
 
     self.homeTabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     self.homeTabBtn.backgroundColor = purpleDeep;
@@ -1172,104 +1169,104 @@ static UIImage *HomeTabPngIcon(void) {
     self.homeTabBtn.layer.borderColor = purpleAccent.CGColor;
     [self.homeTabBtn setImage:HomeTabPngIcon() forState:UIControlStateNormal];
     [self.homeTabBtn addTarget:self action:@selector(showHomeTab) forControlEvents:UIControlEventTouchUpInside];
-    [self.leftCol addSubview:self.homeTabBtn];
+    [self.navContainer addSubview:self.homeTabBtn];
 
-    self.modTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.modTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
-    self.modTabBtn.layer.cornerRadius = 8.0;
-    [self.modTabBtn setTitle:@"GAME SCAN" forState:UIControlStateNormal];
-    [self.modTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.modTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
-    [self.modTabBtn addTarget:self action:@selector(showModTab) forControlEvents:UIControlEventTouchUpInside];
-    [self.leftCol addSubview:self.modTabBtn];
+    self.scanTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.scanTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
+    self.scanTabBtn.layer.cornerRadius = 8.0;
+    [self.scanTabBtn setTitle:@"GAME SCAN" forState:UIControlStateNormal];
+    [self.scanTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.scanTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
+    [self.scanTabBtn addTarget:self action:@selector(showModTab) forControlEvents:UIControlEventTouchUpInside];
+    [self.navContainer addSubview:self.scanTabBtn];
 
-    self.homeInfoColumn = [[UIView alloc] initWithFrame:CGRectZero];
-    self.homeInfoColumn.backgroundColor = blackCardBg;
-    self.homeInfoColumn.layer.cornerRadius = 8.0;
-    [self.panel addSubview:self.homeInfoColumn];
+    self.homeInfoView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.homeInfoView.backgroundColor = blackCardBg;
+    self.homeInfoView.layer.cornerRadius = 8.0;
+    [self.menuPanel addSubview:self.homeInfoView];
 
-    self.infoTitle = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.infoTitle.text = @"THÔNG TIN BUNDLE • THIẾT BỊ • TRẠNG THÁI QUÉT";
-    self.infoTitle.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
-    self.infoTitle.font = [UIFont boldSystemFontOfSize:10.5];
-    [self.homeInfoColumn addSubview:self.infoTitle];
+    self.homeSectionLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.homeSectionLbl.text = @"THÔNG TIN BUNDLE • THIẾT BỊ • TRẠNG THÁI QUÉT";
+    self.homeSectionLbl.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
+    self.homeSectionLbl.font = [UIFont boldSystemFontOfSize:10.5];
+    [self.homeInfoView addSubview:self.homeSectionLbl];
 
-    self.homeStatusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.homeStatusLabel.numberOfLines = 0;
-    self.homeStatusLabel.textColor = [UIColor colorWithWhite:0.93 alpha:1.0];
-    self.homeStatusLabel.font = [UIFont systemFontOfSize:11];
-    self.homeStatusLabel.text = [NSString stringWithFormat:@"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %@", CurrentBundleInfo(), CurrentDeviceModel(), CurrentGameVersion(), g_runtimeReportStr];
-    [self.homeInfoColumn addSubview:self.homeStatusLabel];
+    self.homeDetailsLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.homeDetailsLbl.numberOfLines = 0;
+    self.homeDetailsLbl.textColor = [UIColor colorWithWhite:0.93 alpha:1.0];
+    self.homeDetailsLbl.font = [UIFont systemFontOfSize:11];
+    self.homeDetailsLbl.text = [NSString stringWithFormat:@"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %@", CurrentBundleInfo(), CurrentDeviceModel(), CurrentGameVersion(), g_runtimeReportStr];
+    [self.homeInfoView addSubview:self.homeDetailsLbl];
 
-    self.modControlsColumn = [[UIView alloc] initWithFrame:CGRectZero];
-    self.modControlsColumn.backgroundColor = blackCardBg;
-    self.modControlsColumn.layer.cornerRadius = 8.0;
-    self.modControlsColumn.hidden = YES;
-    [self.panel addSubview:self.modControlsColumn];
+    self.scanControlsView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.scanControlsView.backgroundColor = blackCardBg;
+    self.scanControlsView.layer.cornerRadius = 8.0;
+    self.scanControlsView.hidden = YES;
+    [self.menuPanel addSubview:self.scanControlsView];
 
-    self.modRvaLogColumn = [[UIView alloc] initWithFrame:CGRectZero];
-    self.modRvaLogColumn.backgroundColor = blackCardBg;
-    self.modRvaLogColumn.layer.cornerRadius = 8.0;
-    self.modRvaLogColumn.hidden = YES;
-    [self.panel addSubview:self.modRvaLogColumn];
+    self.scanLogView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.scanLogView.backgroundColor = blackCardBg;
+    self.scanLogView.layer.cornerRadius = 8.0;
+    self.scanLogView.hidden = YES;
+    [self.menuPanel addSubview:self.scanLogView];
 
-    self.filterBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.filterBtn.backgroundColor = [UIColor colorWithRed:0.18 green:0.12 blue:0.28 alpha:0.95];
-    self.filterBtn.layer.cornerRadius = 6.0;
-    self.filterBtn.layer.borderWidth = 1.0;
-    self.filterBtn.layer.borderColor = purpleAccent.CGColor;
-    [self.filterBtn setTitle:@"Lọc: All" forState:UIControlStateNormal];
-    [self.filterBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.filterBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
-    [self.filterBtn addTarget:self action:@selector(cycleLhtFilter) forControlEvents:UIControlEventTouchUpInside];
-    [self.modControlsColumn addSubview:self.filterBtn];
+    self.filterModeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.filterModeBtn.backgroundColor = [UIColor colorWithRed:0.18 green:0.12 blue:0.28 alpha:0.95];
+    self.filterModeBtn.layer.cornerRadius = 6.0;
+    self.filterModeBtn.layer.borderWidth = 1.0;
+    self.filterModeBtn.layer.borderColor = purpleAccent.CGColor;
+    [self.filterModeBtn setTitle:@"Lọc: All" forState:UIControlStateNormal];
+    [self.filterModeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.filterModeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
+    [self.filterModeBtn addTarget:self action:@selector(cycleLhtFilter) forControlEvents:UIControlEventTouchUpInside];
+    [self.scanControlsView addSubview:self.filterModeBtn];
 
-    self.scanNowBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.scanNowBtn.backgroundColor = purpleDeep;
-    self.scanNowBtn.layer.cornerRadius = 6.0;
-    self.scanNowBtn.layer.borderWidth = 1.0;
-    self.scanNowBtn.layer.borderColor = purpleAccent.CGColor;
-    [self.scanNowBtn setTitle:@"Quét & Hook" forState:UIControlStateNormal];
-    [self.scanNowBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.scanNowBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
-    [self.scanNowBtn addTarget:self action:@selector(triggerAutoFind) forControlEvents:UIControlEventTouchUpInside];
-    [self.modControlsColumn addSubview:self.scanNowBtn];
+    self.runScanBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.runScanBtn.backgroundColor = purpleDeep;
+    self.runScanBtn.layer.cornerRadius = 6.0;
+    self.runScanBtn.layer.borderWidth = 1.0;
+    self.runScanBtn.layer.borderColor = purpleAccent.CGColor;
+    [self.runScanBtn setTitle:@"Quét & Hook" forState:UIControlStateNormal];
+    [self.runScanBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.runScanBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
+    [self.runScanBtn addTarget:self action:@selector(triggerAutoFind) forControlEvents:UIControlEventTouchUpInside];
+    [self.scanControlsView addSubview:self.runScanBtn];
 
-    self.spawnLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.spawnLbl.text = @"NÚT CHỨC NĂNG TỰ TẠO";
-    self.spawnLbl.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0];
-    self.spawnLbl.font = [UIFont boldSystemFontOfSize:9.5];
-    [self.modControlsColumn addSubview:self.spawnLbl];
+    self.spawnedSectionLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.spawnedSectionLbl.text = @"NÚT CHỨC NĂNG TỰ TẠO";
+    self.spawnedSectionLbl.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0];
+    self.spawnedSectionLbl.font = [UIFont boldSystemFontOfSize:9.5];
+    [self.scanControlsView addSubview:self.spawnedSectionLbl];
 
     self.spawnedButtonsScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     self.spawnedButtonsScroll.showsVerticalScrollIndicator = YES;
-    [self.modControlsColumn addSubview:self.spawnedButtonsScroll];
+    [self.scanControlsView addSubview:self.spawnedButtonsScroll];
 
-    self.copyLogBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.copyLogBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
-    self.copyLogBtn.layer.cornerRadius = 6.0;
-    [self.copyLogBtn setTitle:@"Copy RVA Log" forState:UIControlStateNormal];
-    [self.copyLogBtn setTitleColor:[UIColor colorWithRed:0.82 green:0.65 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
-    self.copyLogBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
-    [self.copyLogBtn addTarget:self action:@selector(copyLogToClipboard) forControlEvents:UIControlEventTouchUpInside];
-    [self.modControlsColumn addSubview:self.copyLogBtn];
+    self.exportLogBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.exportLogBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
+    self.exportLogBtn.layer.cornerRadius = 6.0;
+    [self.exportLogBtn setTitle:@"Copy RVA Log" forState:UIControlStateNormal];
+    [self.exportLogBtn setTitleColor:[UIColor colorWithRed:0.82 green:0.65 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    self.exportLogBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
+    [self.exportLogBtn addTarget:self action:@selector(copyLogToClipboard) forControlEvents:UIControlEventTouchUpInside];
+    [self.scanControlsView addSubview:self.exportLogBtn];
 
-    self.logTitle = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.logTitle.text = @"RUNTIME RVA & LOG";
-    self.logTitle.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0];
-    self.logTitle.font = [UIFont boldSystemFontOfSize:10.5];
-    [self.modRvaLogColumn addSubview:self.logTitle];
+    self.logSectionLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.logSectionLbl.text = @"RUNTIME RVA & LOG";
+    self.logSectionLbl.textColor = [UIColor colorWithRed:0.82 green:0.60 blue:1.0 alpha:1.0];
+    self.logSectionLbl.font = [UIFont boldSystemFontOfSize:10.5];
+    [self.scanLogView addSubview:self.logSectionLbl];
 
-    self.rvaLogTextView = [[UITextView alloc] initWithFrame:CGRectZero];
-    self.rvaLogTextView.backgroundColor = [UIColor clearColor];
-    self.rvaLogTextView.editable = NO;
-    self.rvaLogTextView.selectable = YES;
-    self.rvaLogTextView.showsVerticalScrollIndicator = YES;
-    self.rvaLogTextView.textContainerInset = UIEdgeInsetsMake(2, 2, 2, 2);
-    self.rvaLogTextView.textColor = [UIColor colorWithRed:0.88 green:0.82 blue:1.0 alpha:1.0];
-    self.rvaLogTextView.font = [UIFont monospacedSystemFontOfSize:8.5 weight:UIFontWeightRegular];
-    self.rvaLogTextView.text = g_rvaLogStr;
-    [self.modRvaLogColumn addSubview:self.rvaLogTextView];
+    self.rvaLogView = [[UITextView alloc] initWithFrame:CGRectZero];
+    self.rvaLogView.backgroundColor = [UIColor clearColor];
+    self.rvaLogView.editable = NO;
+    self.rvaLogView.selectable = YES;
+    self.rvaLogView.showsVerticalScrollIndicator = YES;
+    self.rvaLogView.textContainerInset = UIEdgeInsetsMake(2, 2, 2, 2);
+    self.rvaLogView.textColor = [UIColor colorWithRed:0.88 green:0.82 blue:1.0 alpha:1.0];
+    self.rvaLogView.font = [UIFont monospacedSystemFontOfSize:8.5 weight:UIFontWeightRegular];
+    self.rvaLogView.text = g_rvaLogStr;
+    [self.scanLogView addSubview:self.rvaLogView];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(relayoutForCurrentScreen)
@@ -1277,7 +1274,7 @@ static UIImage *HomeTabPngIcon(void) {
                                                object:nil];
 
     [self relayoutForCurrentScreen];
-    self.win.hidden = NO;
+    self.overlayWin.hidden = NO;
 }
 
 - (void)rebuildSpawnedFeatureButtons {
@@ -1337,60 +1334,60 @@ static UIImage *HomeTabPngIcon(void) {
     }
 
     [self rebuildSpawnedFeatureButtons];
-    self.rvaLogTextView.text = [NSString stringWithFormat:@"[NÚT CHỨC NĂNG: %@ -> %@]\nRVA: 0x%llx | %@\n\n%@",
-                                target.title,
-                                target.featureEnabled ? @"BẬT" : @"TẮT",
-                                (unsigned long long)target.rva,
-                                target.rawName,
-                                g_rvaLogStr];
+    self.rvaLogView.text = [NSString stringWithFormat:@"[NÚT CHỨC NĂNG: %@ -> %@]\nRVA: 0x%llx | %@\n\n%@",
+                            target.title,
+                            target.featureEnabled ? @"BẬT" : @"TẮT",
+                            (unsigned long long)target.rva,
+                            target.rawName,
+                            g_rvaLogStr];
 }
 
 - (void)togglePanel {
-    self.panel.hidden = !self.panel.hidden;
-    if (!self.panel.hidden) {
+    self.menuPanel.hidden = !self.menuPanel.hidden;
+    if (!self.menuPanel.hidden) {
         [self relayoutForCurrentScreen];
-        self.rvaLogTextView.text = g_rvaLogStr;
+        self.rvaLogView.text = g_rvaLogStr;
     }
 }
 
-- (void)closePanel { self.panel.hidden = YES; }
+- (void)closePanel { self.menuPanel.hidden = YES; }
 
 - (void)handlePanMenu:(UIPanGestureRecognizer *)pan {
-    CGPoint delta = [pan translationInView:self.win];
-    self.menuBtn.center = CGPointMake(self.menuBtn.center.x + delta.x, self.menuBtn.center.y + delta.y);
-    [pan setTranslation:CGPointZero inView:self.win];
+    CGPoint delta = [pan translationInView:self.overlayWin];
+    self.floatingMenuBtn.center = CGPointMake(self.floatingMenuBtn.center.x + delta.x, self.floatingMenuBtn.center.y + delta.y);
+    [pan setTranslation:CGPointZero inView:self.overlayWin];
     [self clampMenuButtonToBounds:[self currentScreenBounds]];
 }
 
 - (void)showHomeTab {
-    self.isModTabActive = NO;
+    self.isScanTabActive = NO;
     UIColor *purpleAccent = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
     UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
-    self.homeInfoColumn.hidden = NO;
-    self.modControlsColumn.hidden = YES;
-    self.modRvaLogColumn.hidden = YES;
+    self.homeInfoView.hidden = NO;
+    self.scanControlsView.hidden = YES;
+    self.scanLogView.hidden = YES;
     self.homeTabBtn.backgroundColor = purpleDeep;
     self.homeTabBtn.layer.borderWidth = 1.0;
     self.homeTabBtn.layer.borderColor = purpleAccent.CGColor;
-    self.modTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
-    self.modTabBtn.layer.borderWidth = 0.0;
-    self.homeStatusLabel.text = [NSString stringWithFormat:@"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %@", CurrentBundleInfo(), CurrentDeviceModel(), CurrentGameVersion(), g_runtimeReportStr];
+    self.scanTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
+    self.scanTabBtn.layer.borderWidth = 0.0;
+    self.homeDetailsLbl.text = [NSString stringWithFormat:@"• Bundles:\n%@\n\n• Máy đang sử dụng: %@\n• Phiên bản game: %@\n\n• %@", CurrentBundleInfo(), CurrentDeviceModel(), CurrentGameVersion(), g_runtimeReportStr];
 }
 
 - (void)showModTab {
-    self.isModTabActive = YES;
+    self.isScanTabActive = YES;
     UIColor *purpleAccent = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
     UIColor *purpleDeep   = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
-    self.homeInfoColumn.hidden = YES;
-    self.modControlsColumn.hidden = NO;
-    self.modRvaLogColumn.hidden = NO;
-    self.modTabBtn.backgroundColor = purpleDeep;
-    self.modTabBtn.layer.borderWidth = 1.0;
-    self.modTabBtn.layer.borderColor = purpleAccent.CGColor;
+    self.homeInfoView.hidden = YES;
+    self.scanControlsView.hidden = NO;
+    self.scanLogView.hidden = NO;
+    self.scanTabBtn.backgroundColor = purpleDeep;
+    self.scanTabBtn.layer.borderWidth = 1.0;
+    self.scanTabBtn.layer.borderColor = purpleAccent.CGColor;
     self.homeTabBtn.backgroundColor = [UIColor colorWithRed:0.14 green:0.10 blue:0.22 alpha:0.9];
     self.homeTabBtn.layer.borderWidth = 0.0;
     [self relayoutForCurrentScreen];
-    self.rvaLogTextView.text = g_rvaLogStr;
+    self.rvaLogView.text = g_rvaLogStr;
 }
 
 - (void)cycleLhtFilter {
@@ -1400,37 +1397,37 @@ static UIImage *HomeTabPngIcon(void) {
     else if (g_uniFilter == UniFilterRPGMMO) title = @"Lọc: RPG/MMO";
     else if (g_uniFilter == UniFilterCombatSkill) title = @"Lọc: Skill/Dmg";
     else if (g_uniFilter == UniFilterStatMove) title = @"Lọc: HP/Pos";
-    [self.filterBtn setTitle:title forState:UIControlStateNormal];
+    [self.filterModeBtn setTitle:title forState:UIControlStateNormal];
     [self triggerAutoFind];
 }
 
 - (void)triggerAutoFind {
-    self.rvaLogTextView.text = @"Đang quét module game, FPS/RPG-MMO, Obj-C/RVA & tài nguyên...";
+    self.rvaLogView.text = @"Đang quét module game, FPS/RPG-MMO, Obj-C/RVA & tài nguyên...";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         RunLhtAutoDiscovery();
         dispatch_async(dispatch_get_main_queue(), ^{
             [self rebuildSpawnedFeatureButtons];
-            self.rvaLogTextView.text = g_rvaLogStr;
+            self.rvaLogView.text = g_rvaLogStr;
         });
     });
 }
 
 - (void)handleResetGuest {
-    self.rvaLogTextView.text = @"Đang dọn dữ liệu khách cục bộ & cập nhật trạng thái...";
+    self.rvaLogView.text = @"Đang dọn dữ liệu khách cục bộ & cập nhật trạng thái...";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSString *msg = ResetGuestAccountData();
         RunLhtAutoDiscovery();
         NSString *out = [NSString stringWithFormat:@"[RESET KHÁCH]\n%@\n\n%@", msg, g_rvaLogStr];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self rebuildSpawnedFeatureButtons];
-            self.rvaLogTextView.text = out;
+            self.rvaLogView.text = out;
         });
     });
 }
 
 - (void)copyLogToClipboard {
     [UIPasteboard generalPasteboard].string = g_rvaLogStr ?: @"";
-    self.rvaLogTextView.text = [NSString stringWithFormat:@"[ĐÃ COPY LOG]\n\n%@", g_rvaLogStr];
+    self.rvaLogView.text = [NSString stringWithFormat:@"[ĐÃ COPY LOG]\n\n%@", g_rvaLogStr];
 }
 
 @end
