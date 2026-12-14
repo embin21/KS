@@ -11,24 +11,8 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 
-typedef void (*MSHookFuncType)(void *, void *, void **);
-static MSHookFuncType IpkGetMSHookFunction(void) {
-    static MSHookFuncType fn = NULL;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fn = (MSHookFuncType)dlsym(RTLD_DEFAULT, "MSHookFunction");
-        if (!fn) {
-            void *sub = dlopen("/usr/lib/libsubstrate.dylib", RTLD_LAZY);
-            if (!sub) sub = dlopen("@rpath/CydiaSubstrate.framework/CydiaSubstrate", RTLD_LAZY);
-            if (!sub) sub = dlopen("/usr/lib/libellekit.dylib", RTLD_LAZY);
-            if (sub) fn = (MSHookFuncType)dlsym(sub, "MSHookFunction");
-        }
-    });
-    return fn;
-}
-
 // ============================================================================
-// 1. CẤU TRÚC TOÁN HỌC 3D & IL2CPP RUNTIME API (CHO ESP DI CHUYỂN THẬT)
+// 1. IL2CPP RUNTIME API (HOẠT ĐỘNG TRỰC TIẾP TRÊN MÁY SIDELOAD KHÔNG JAILBREAK)
 // ============================================================================
 typedef struct { float x, y, z; } IpkVec3;
 
@@ -36,8 +20,13 @@ typedef void* (*il2cpp_domain_get_t)(void);
 typedef void** (*il2cpp_domain_get_assemblies_t)(void *domain, size_t *size);
 typedef void* (*il2cpp_assembly_get_image_t)(void *assembly);
 typedef void* (*il2cpp_class_from_name_t)(void *image, const char *namespaze, const char *name);
-typedef void* (*il2cpp_class_get_method_from_name_t)(void *klass, const char *name, int argsCount);
-typedef void* (*il2cpp_object_new_t)(void *klass);
+typedef size_t (*il2cpp_image_get_class_count_t)(void *image);
+typedef void* (*il2cpp_image_get_class_t)(void *image, size_t index);
+typedef const char* (*il2cpp_class_get_name_t)(void *klass);
+typedef const char* (*il2cpp_class_get_namespace_t)(void *klass);
+typedef void* (*il2cpp_class_get_fields_t)(void *klass, void **iter);
+typedef const char* (*il2cpp_field_get_name_t)(void *field);
+typedef size_t (*il2cpp_field_get_offset_t)(void *field);
 typedef void* (*il2cpp_type_get_object_t)(void *type);
 typedef void* (*il2cpp_class_get_type_t)(void *klass);
 typedef void* (*il2cpp_resolve_icall_t)(const char *name);
@@ -46,7 +35,13 @@ static il2cpp_domain_get_t fn_domain_get = NULL;
 static il2cpp_domain_get_assemblies_t fn_domain_get_assemblies = NULL;
 static il2cpp_assembly_get_image_t fn_assembly_get_image = NULL;
 static il2cpp_class_from_name_t fn_class_from_name = NULL;
-static il2cpp_class_get_method_from_name_t fn_class_get_method = NULL;
+static il2cpp_image_get_class_count_t fn_image_get_class_count = NULL;
+static il2cpp_image_get_class_t fn_image_get_class = NULL;
+static il2cpp_class_get_name_t fn_class_get_name = NULL;
+static il2cpp_class_get_namespace_t fn_class_get_namespace = NULL;
+static il2cpp_class_get_fields_t fn_class_get_fields = NULL;
+static il2cpp_field_get_name_t fn_field_get_name = NULL;
+static il2cpp_field_get_offset_t fn_field_get_offset = NULL;
 static il2cpp_type_get_object_t fn_type_get_object = NULL;
 static il2cpp_class_get_type_t fn_class_get_type = NULL;
 static il2cpp_resolve_icall_t fn_resolve_icall = NULL;
@@ -56,24 +51,42 @@ typedef void (*Camera_WorldToScreenPoint_Injected_t)(void *cam, IpkVec3 *pos, in
 typedef void* (*Component_get_transform_t)(void *comp);
 typedef void (*Transform_get_position_Injected_t)(void *trans, IpkVec3 *outPos);
 typedef void* (*Object_FindObjectsOfType_t)(void *sysType);
+typedef int (*Screen_get_dim_t)(void);
 
 static Camera_get_main_t icall_Camera_get_main = NULL;
 static Camera_WorldToScreenPoint_Injected_t icall_WorldToScreen = NULL;
 static Component_get_transform_t icall_Component_get_transform = NULL;
 static Transform_get_position_Injected_t icall_Transform_get_position = NULL;
 static Object_FindObjectsOfType_t icall_FindObjectsOfType = NULL;
+static Screen_get_dim_t icall_Screen_get_width = NULL;
+static Screen_get_dim_t icall_Screen_get_height = NULL;
 
-static void *g_targetPlayerSysType = NULL;
-static NSString *g_detectedPlayerClassName = @"Chưa tìm thấy";
-static BOOL g_il2cppReady = NO;
+static BOOL g_il2cppInited = NO;
+static void *g_actorSysTypes[6] = { NULL };
+static NSString *g_actorClassNames[6] = { nil };
+static int g_actorTypeCount = 0;
 
-static void IpkInitIl2CppRuntime(void) {
-    if (g_il2cppReady) return;
+static void *g_gunSysType = NULL;
+static NSString *g_gunClassName = @"None";
+
+static BOOL IpkIsValidPtr(const void *p) {
+    uintptr_t v = (uintptr_t)p;
+    return (v > 0x100000000ULL && v < 0x3000000000ULL && (v % 4 == 0));
+}
+
+static void IpkInitIl2Cpp(void) {
+    if (g_il2cppInited) return;
     fn_domain_get = (il2cpp_domain_get_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
     fn_domain_get_assemblies = (il2cpp_domain_get_assemblies_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
     fn_assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
     fn_class_from_name = (il2cpp_class_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
-    fn_class_get_method = (il2cpp_class_get_method_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+    fn_image_get_class_count = (il2cpp_image_get_class_count_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
+    fn_image_get_class = (il2cpp_image_get_class_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+    fn_class_get_name = (il2cpp_class_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
+    fn_class_get_namespace = (il2cpp_class_get_namespace_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
+    fn_class_get_fields = (il2cpp_class_get_fields_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
+    fn_field_get_name = (il2cpp_field_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
+    fn_field_get_offset = (il2cpp_field_get_offset_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
     fn_type_get_object = (il2cpp_type_get_object_t)dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
     fn_class_get_type = (il2cpp_class_get_type_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
     fn_resolve_icall = (il2cpp_resolve_icall_t)dlsym(RTLD_DEFAULT, "il2cpp_resolve_icall");
@@ -85,79 +98,80 @@ static void IpkInitIl2CppRuntime(void) {
     icall_Component_get_transform = (Component_get_transform_t)fn_resolve_icall("UnityEngine.Component::get_transform()");
     icall_Transform_get_position = (Transform_get_position_Injected_t)fn_resolve_icall("UnityEngine.Transform::get_position_Injected(UnityEngine.Vector3&)");
     icall_FindObjectsOfType = (Object_FindObjectsOfType_t)fn_resolve_icall("UnityEngine.Object::FindObjectsOfType(System.Type)");
+    icall_Screen_get_width = (Screen_get_dim_t)fn_resolve_icall("UnityEngine.Screen::get_width()");
+    icall_Screen_get_height = (Screen_get_dim_t)fn_resolve_icall("UnityEngine.Screen::get_height()");
 
     if (fn_domain_get_assemblies && fn_assembly_get_image && fn_class_from_name && fn_class_get_type && fn_type_get_object) {
         void *domain = fn_domain_get();
-        size_t count = 0;
-        void **assemblies = domain ? fn_domain_get_assemblies(domain, &count) : NULL;
-        const char *candidateClasses[] = {
-            "bl_PlayerNetwork", "bl_PlayerHealthManager", "bl_AIShooter",
-            "PlayerController", "CharacterController", "PlayerHealth",
-            "BotController", "EnemyController", "NetworkPlayer"
+        size_t aCount = 0;
+        void **assemblies = domain ? fn_domain_get_assemblies(domain, &aCount) : NULL;
+
+        const char *actorCandidates[] = {
+            "bl_PlayerNetwork", "bl_AIShooter", "bl_PlayerHealthManager",
+            "PlayerController", "BotController", "CharacterController"
         };
-        for (size_t a = 0; a < count && !g_targetPlayerSysType; a++) {
+        const char *gunCandidates[] = {
+            "bl_Gun", "WeaponController", "GunController", "PlayerWeapon"
+        };
+
+        g_actorTypeCount = 0;
+        for (size_t a = 0; a < aCount; a++) {
             void *img = fn_assembly_get_image(assemblies[a]);
             if (!img) continue;
-            for (int c = 0; c < 9; c++) {
-                void *klass = fn_class_from_name(img, "", candidateClasses[c]);
+
+            for (int c = 0; c < 6 && g_actorTypeCount < 6; c++) {
+                void *klass = fn_class_from_name(img, "", actorCandidates[c]);
                 if (klass) {
                     void *t = fn_class_get_type(klass);
-                    if (t) {
-                        g_targetPlayerSysType = fn_type_get_object(t);
-                        g_detectedPlayerClassName = [NSString stringWithUTF8String:candidateClasses[c]];
-                        break;
+                    void *sysT = t ? fn_type_get_object(t) : NULL;
+                    if (sysT) {
+                        g_actorSysTypes[g_actorTypeCount] = sysT;
+                        g_actorClassNames[g_actorTypeCount] = [NSString stringWithUTF8String:actorCandidates[c]];
+                        g_actorTypeCount++;
+                    }
+                }
+            }
+
+            if (!g_gunSysType) {
+                for (int g = 0; g < 4; g++) {
+                    void *gKlass = fn_class_from_name(img, "", gunCandidates[g]);
+                    if (gKlass) {
+                        void *t = fn_class_get_type(gKlass);
+                        void *sysT = t ? fn_type_get_object(t) : NULL;
+                        if (sysT) {
+                            g_gunSysType = sysT;
+                            g_gunClassName = [NSString stringWithUTF8String:gunCandidates[g]];
+                            break;
+                        }
                     }
                 }
             }
         }
     }
-    g_il2cppReady = YES;
-}
-
-static uintptr_t IpkFindMethodPointerByName(const char *className, const char *methodName, int argsCount) {
-    IpkInitIl2CppRuntime();
-    if (!fn_domain_get || !fn_domain_get_assemblies || !fn_assembly_get_image || !fn_class_from_name || !fn_class_get_method) {
-        return 0;
-    }
-    void *domain = fn_domain_get();
-    size_t count = 0;
-    void **assemblies = domain ? fn_domain_get_assemblies(domain, &count) : NULL;
-    for (size_t a = 0; a < count; a++) {
-        void *img = fn_assembly_get_image(assemblies[a]);
-        if (!img) continue;
-        void *klass = fn_class_from_name(img, "", className);
-        if (klass) {
-            void *methodInfo = fn_class_get_method(klass, methodName, argsCount);
-            if (methodInfo) {
-                uintptr_t ptr = *(uintptr_t *)methodInfo;
-                if (ptr > 0x100000000ULL) return ptr;
-            }
-        }
-    }
-    return 0;
+    g_il2cppInited = YES;
 }
 
 // ============================================================================
-// 2. DỮ LIỆU 5 CHỨC NĂNG HOOK & LOG TRẠNG THÁI (CỘT PHẢI)
+// 2. DỮ LIỆU 5 CHỨC NĂNG HEAP MOD (KHÔNG CẦN JAILBREAK) & LOG TRẠNG THÁI
 // ============================================================================
 typedef struct {
     const char *title;
-    const char *className;
-    const char *methodName;
-    int argCount;
-    uint64_t fallbackRva;
+    const char *fieldHint1;
+    const char *fieldHint2;
+    float modFloatVal;
+    BOOL isBoolField;
     BOOL enabled;
-    BOOL hookedOk;
-    uintptr_t resolvedAddr;
+    int patchedInstances;
+    size_t foundOffset;
     char status[24];
-} IpkModItem;
+} IpkHeapModItem;
 
-static IpkModItem g_modItems[5] = {
-    { "No Recoil",   "bl_Gun",          "SetRecoil", 0, 0x698680ULL, NO, NO, 0, "OFF" },
-    { "Fast Reload", "bl_Gun",          "OnReload",  0, 0x69b600ULL, NO, NO, 0, "OFF" },
-    { "Fire Rate",   "bl_Gun",          "Fire",      0, 0x6bba60ULL, NO, NO, 0, "OFF" },
-    { "Aim Assist",  "bl_AimAssist",    "SetAim",    1, 0x698470ULL, NO, NO, 0, "OFF" },
-    { "No Spread",   "bl_Gun",          "SetSpread", 0, 0x6d3230ULL, NO, NO, 0, "OFF" }
+static IpkHeapModItem g_heapMods[5] = {
+    { "No Recoil",   "recoil",      "RecoilAmount", 0.0f,  NO,  NO, 0, 0, "OFF" },
+    { "Fast Reload", "reloadTime",  "ReloadSpeed",  0.15f, NO,  NO, 0, 0, "OFF" },
+    { "Fire Rate",   "fireRate",    "RateOfFire",   0.04f, NO,  NO, 0, 0, "OFF" },
+    { "Aim Assist",  "aimAssist",   "autoAim",      1.0f,  YES, NO, 0, 0, "OFF" },
+    { "No Spread",   "spread",      "maxSpread",    0.0f,  NO,  NO, 0, 0, "OFF" }
 };
 
 static uintptr_t g_base = 0;
@@ -168,6 +182,8 @@ static NSString *g_rvaLogText = @"";
 static BOOL g_espEnabled = NO;
 static BOOL g_circleEnabled = NO;
 static CGFloat g_circleRadius = 110.0;
+static int g_lastLiveActorCount = 0;
+static NSString *g_activeActorSource = @"None";
 
 @interface IpkEspBox : NSObject
 @property (nonatomic, assign) CGRect rect;
@@ -190,8 +206,7 @@ static uintptr_t IpkDetectBase(void) {
         if (name && strstr(name, "UnityFramework")) {
             g_baseIdx = (int32_t)i;
             g_baseModName = @"UnityFramework";
-            const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
-            return (uintptr_t)mh;
+            return (uintptr_t)_dyld_get_image_header(i);
         }
     }
     g_baseIdx = 0;
@@ -199,176 +214,184 @@ static uintptr_t IpkDetectBase(void) {
     return (uintptr_t)_dyld_get_image_header(0);
 }
 
-static void (*orig_m0)(void *) = NULL;
-static void (*orig_m1)(void *) = NULL;
-static void (*orig_m2)(void *) = NULL;
-static void (*orig_m3)(void *, BOOL) = NULL;
-static void (*orig_m4)(void *) = NULL;
+static void IpkApplyHeapModsTick(void) {
+    BOOL anyOn = NO;
+    for (int i = 0; i < 5; i++) {
+        if (g_heapMods[i].enabled) { anyOn = YES; break; }
+    }
+    if (!anyOn) return;
 
-static void hook_m0(void *inst) { if (g_modItems[0].enabled) return; if (orig_m0) orig_m0(inst); }
-static void hook_m1(void *inst) { if (orig_m1) orig_m1(inst); }
-static void hook_m2(void *inst) { if (orig_m2) orig_m2(inst); }
-static void hook_m3(void *inst, BOOL v) { if (orig_m3) orig_m3(inst, g_modItems[3].enabled ? YES : v); }
-static void hook_m4(void *inst) { if (g_modItems[4].enabled) return; if (orig_m4) orig_m4(inst); }
+    IpkInitIl2Cpp();
+    if (!icall_FindObjectsOfType || !fn_class_get_fields || !fn_field_get_name || !fn_field_get_offset) return;
+
+    void *targetType = g_gunSysType ? g_gunSysType : (g_actorTypeCount > 0 ? g_actorSysTypes[0] : NULL);
+    if (!targetType) return;
+
+    void *arrObj = icall_FindObjectsOfType(targetType);
+    if (!IpkIsValidPtr(arrObj)) return;
+
+    uint64_t len = *(uint64_t *)((uintptr_t)arrObj + 0x18);
+    if (len == 0 || len > 128) return;
+    void **items = (void **)((uintptr_t)arrObj + 0x20);
+
+    for (int m = 0; m < 5; m++) {
+        g_heapMods[m].patchedInstances = 0;
+    }
+
+    for (uint64_t i = 0; i < len; i++) {
+        void *inst = items[i];
+        if (!IpkIsValidPtr(inst)) continue;
+        void *klass = *(void **)inst;
+        if (!IpkIsValidPtr(klass)) continue;
+
+        void *iter = NULL;
+        void *field = NULL;
+        while ((field = fn_class_get_fields(klass, &iter)) != NULL) {
+            const char *fname = fn_field_get_name(field);
+            if (!fname) continue;
+            size_t off = fn_field_get_offset(field);
+            if (off < 0x10 || off > 0x2000) continue;
+
+            for (int m = 0; m < 5; m++) {
+                IpkHeapModItem *hm = &g_heapMods[m];
+                if (!hm->enabled) continue;
+                if (strcasestr(fname, hm->fieldHint1) || strcasestr(fname, hm->fieldHint2)) {
+                    hm->foundOffset = off;
+                    uintptr_t fieldAddr = (uintptr_t)inst + off;
+                    if (hm->isBoolField) {
+                        *(uint8_t *)fieldAddr = 1;
+                    } else {
+                        *(float *)fieldAddr = hm->modFloatVal;
+                    }
+                    hm->patchedInstances++;
+                }
+            }
+        }
+    }
+
+    for (int m = 0; m < 5; m++) {
+        IpkHeapModItem *hm = &g_heapMods[m];
+        if (!hm->enabled) {
+            snprintf(hm->status, sizeof(hm->status), "OFF");
+        } else if (hm->patchedInstances > 0) {
+            snprintf(hm->status, sizeof(hm->status), "OK (%d obj)", hm->patchedInstances);
+        } else {
+            snprintf(hm->status, sizeof(hm->status), "WAIT MATCH");
+        }
+    }
+}
 
 static void IpkRebuildRvaLog(void) {
-    MSHookFuncType hookFn = IpkGetMSHookFunction();
     NSMutableString *sb = [NSMutableString string];
     [sb appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n", g_baseModName, g_baseIdx, (unsigned long)g_base];
-    [sb appendFormat:@"HookEngine=%@ | ESP_Class=%@\n",
-     (hookFn != NULL) ? @"READY" : @"NULL (NoJB)",
-     g_detectedPlayerClassName];
+    [sb appendFormat:@"Mode: IL2CPP Heap (NoJB) | Gun=%@\n", g_gunClassName];
+    [sb appendFormat:@"ESP Source: %@ (%d found)\n", g_activeActorSource, g_lastLiveActorCount];
     [sb appendString:@"------------------------------------\n"];
 
-    int okCount = 0;
+    int activeCount = 0;
     for (int i = 0; i < 5; i++) {
-        IpkModItem *it = &g_modItems[i];
-        if (it->hookedOk) okCount++;
-        uint64_t relRva = (it->resolvedAddr > g_base) ? (uint64_t)(it->resolvedAddr - g_base) : it->fallbackRva;
-        [sb appendFormat:@"• %s [0x%llx]: %s\n", it->title, (unsigned long long)relRva, it->status];
+        IpkHeapModItem *hm = &g_heapMods[i];
+        if (hm->enabled && hm->patchedInstances > 0) activeCount++;
+        [sb appendFormat:@"• %s [off:0x%zx]: %s\n", hm->title, hm->foundOffset, hm->status];
     }
-    [sb appendFormat:@"\nActive Hooks: %d/5", okCount];
+    [sb appendFormat:@"\nActive Heap Mods: %d/5", activeCount];
     g_rvaLogText = [sb copy];
 }
 
-static void IpkToggleModSlot(int idx, BOOL isOn) {
-    if (idx < 0 || idx >= 5) return;
-    if (g_base == 0) g_base = IpkDetectBase();
-
-    IpkModItem *it = &g_modItems[idx];
-    it->enabled = isOn;
-
-    if (!isOn) {
-        snprintf(it->status, sizeof(it->status), "OFF");
-        IpkRebuildRvaLog();
-        return;
-    }
-
-    uintptr_t realPtr = IpkFindMethodPointerByName(it->className, it->methodName, it->argCount);
-    if (realPtr == 0 && g_base != 0) {
-        realPtr = g_base + (uintptr_t)it->fallbackRva;
-    }
-    it->resolvedAddr = realPtr;
-
-    MSHookFuncType hookFn = IpkGetMSHookFunction();
-    if (!hookFn) {
-        it->hookedOk = NO;
-        snprintf(it->status, sizeof(it->status), "FAIL/NO_JB");
-        IpkRebuildRvaLog();
-        return;
-    }
-
-    if (!it->hookedOk && realPtr != 0) {
-        void *origOut = NULL;
-        void *repl = NULL;
-        if (idx == 0) repl = (void *)hook_m0;
-        else if (idx == 1) repl = (void *)hook_m1;
-        else if (idx == 2) repl = (void *)hook_m2;
-        else if (idx == 3) repl = (void *)hook_m3;
-        else repl = (void *)hook_m4;
-
-        hookFn((void *)realPtr, repl, &origOut);
-        if (origOut != NULL) {
-            if (idx == 0) orig_m0 = (void (*)(void *))origOut;
-            else if (idx == 1) orig_m1 = (void (*)(void *))origOut;
-            else if (idx == 2) orig_m2 = (void (*)(void *))origOut;
-            else if (idx == 3) orig_m3 = (void (*)(void *, BOOL))origOut;
-            else orig_m4 = (void (*)(void *))origOut;
-            it->hookedOk = YES;
-            snprintf(it->status, sizeof(it->status), "OK");
-        } else {
-            snprintf(it->status, sizeof(it->status), "FAIL/0");
-        }
-    } else if (it->hookedOk) {
-        snprintf(it->status, sizeof(it->status), "OK");
-    } else {
-        snprintf(it->status, sizeof(it->status), "FAIL/ADDR");
-    }
-    IpkRebuildRvaLog();
-}
-
 // ============================================================================
-// 3. CẬP NHẬT TỌA ĐỘ 3D -> 2D THỰC TẾ CHO ESP (THEO NHÂN VẬT TRONG TRẬN)
+// 3. CẬP NHẬT TỌA ĐỘ 3D -> 2D CHUẨN HỆ TỌA ĐỘ UNITY SCREEN (THEO NHÂN VẬT THẬT)
 // ============================================================================
 static void IpkUpdateLiveEspBoxes(CGSize viewSize) {
     [IpkLiveEspBoxes() removeAllObjects];
+    g_lastLiveActorCount = 0;
     if (!g_espEnabled) return;
 
-    IpkInitIl2CppRuntime();
+    IpkInitIl2Cpp();
     if (!icall_Camera_get_main || !icall_WorldToScreen || !icall_Component_get_transform ||
-        !icall_Transform_get_position || !icall_FindObjectsOfType || !g_targetPlayerSysType) {
+        !icall_Transform_get_position || !icall_FindObjectsOfType || g_actorTypeCount == 0) {
         return;
     }
 
     void *mainCam = icall_Camera_get_main();
-    if (!mainCam) return;
+    if (!IpkIsValidPtr(mainCam)) return;
 
     void *camTrans = icall_Component_get_transform(mainCam);
     IpkVec3 camPos = {0, 0, 0};
-    if (camTrans) icall_Transform_get_position(camTrans, &camPos);
+    if (IpkIsValidPtr(camTrans)) icall_Transform_get_position(camTrans, &camPos);
 
-    void *arrObj = icall_FindObjectsOfType(g_targetPlayerSysType);
-    if (!arrObj) return;
-
-    // Bố cục Il2CppArray 64-bit: [klass(8), monitor(8), bounds(8), max_length(8), vector[0]...]
-    uint64_t len = *(uint64_t *)((uintptr_t)arrObj + 0x18);
-    if (len == 0 || len > 64) return;
-    void **items = (void **)((uintptr_t)arrObj + 0x20);
-
-    CGFloat scale = [UIScreen mainScreen].scale;
-    if (scale <= 0) scale = 1.0;
+    int unityW = icall_Screen_get_width ? icall_Screen_get_width() : 0;
+    int unityH = icall_Screen_get_height ? icall_Screen_get_height() : 0;
     CGFloat screenW = viewSize.width;
     CGFloat screenH = viewSize.height;
+    CGFloat scaleX = (unityW > 0) ? (screenW / (CGFloat)unityW) : (1.0 / [UIScreen mainScreen].scale);
+    CGFloat scaleY = (unityH > 0) ? (screenH / (CGFloat)unityH) : (1.0 / [UIScreen mainScreen].scale);
 
-    for (uint64_t i = 0; i < len; i++) {
-        void *comp = items[i];
-        if (!comp || (uintptr_t)comp < 0x100000000ULL) continue;
+    for (int t = 0; t < g_actorTypeCount; t++) {
+        void *sysType = g_actorSysTypes[t];
+        if (!sysType) continue;
 
-        void *trans = icall_Component_get_transform(comp);
-        if (!trans || (uintptr_t)trans < 0x100000000ULL) continue;
+        void *arrObj = icall_FindObjectsOfType(sysType);
+        if (!IpkIsValidPtr(arrObj)) continue;
 
-        IpkVec3 footPos = {0, 0, 0};
-        icall_Transform_get_position(trans, &footPos);
+        uint64_t len = *(uint64_t *)((uintptr_t)arrObj + 0x18);
+        if (len == 0 || len > 64) continue;
 
-        float dx = footPos.x - camPos.x;
-        float dy = footPos.y - camPos.y;
-        float dz = footPos.z - camPos.z;
-        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (dist < 1.2f || dist > 250.0f) continue; // Bỏ qua bản thân (dist ~ 0)
+        g_activeActorSource = g_actorClassNames[t] ?: @"Actor";
+        void **items = (void **)((uintptr_t)arrObj + 0x20);
 
-        IpkVec3 headPos = { footPos.x, footPos.y + 1.75f, footPos.z };
-        IpkVec3 footScr = {0, 0, 0};
-        IpkVec3 headScr = {0, 0, 0};
+        for (uint64_t i = 0; i < len; i++) {
+            void *comp = items[i];
+            if (!IpkIsValidPtr(comp)) continue;
 
-        icall_WorldToScreen(mainCam, &footPos, 2, &footScr);
-        icall_WorldToScreen(mainCam, &headPos, 2, &headScr);
+            void *trans = icall_Component_get_transform(comp);
+            if (!IpkIsValidPtr(trans)) continue;
 
-        if (footScr.z <= 0.1f || headScr.z <= 0.1f) continue;
+            IpkVec3 footPos = {0, 0, 0};
+            icall_Transform_get_position(trans, &footPos);
 
-        CGFloat fx = (CGFloat)footScr.x / scale;
-        CGFloat hx = (CGFloat)headScr.x / scale;
-        CGFloat fy = screenH - ((CGFloat)footScr.y / scale);
-        CGFloat hy = screenH - ((CGFloat)headScr.y / scale);
+            float dx = footPos.x - camPos.x;
+            float dy = footPos.y - camPos.y;
+            float dz = footPos.z - camPos.z;
+            float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (dist < 1.5f || dist > 260.0f) continue;
 
-        if (!isfinite(fx) || !isfinite(fy) || !isfinite(hy) || hy >= fy) continue;
+            IpkVec3 headPos = { footPos.x, footPos.y + 1.85f, footPos.z };
+            IpkVec3 footScr = {0, 0, 0};
+            IpkVec3 headScr = {0, 0, 0};
 
-        CGFloat boxH = MAX(18.0, MIN(screenH * 0.85, fy - hy));
-        CGFloat boxW = MAX(12.0, boxH * 0.48);
-        CGFloat cx = (fx + hx) * 0.5;
-        CGFloat topY = fy - boxH;
+            icall_WorldToScreen(mainCam, &footPos, 2, &footScr);
+            icall_WorldToScreen(mainCam, &headPos, 2, &headScr);
 
-        if (cx < -30.0 || cx > screenW + 30.0 || topY < -30.0 || topY > screenH + 30.0) continue;
+            if (footScr.z <= 0.1f || headScr.z <= 0.1f) continue;
 
-        IpkEspBox *box = [[IpkEspBox alloc] init];
-        box.rect = CGRectMake(cx - boxW * 0.5, topY, boxW, boxH);
-        box.distance = dist;
-        box.label = [NSString stringWithFormat:@"Enemy [%.0fm]", dist];
-        [IpkLiveEspBoxes() addObject:box];
+            CGFloat fx = (CGFloat)footScr.x * scaleX;
+            CGFloat hx = (CGFloat)headScr.x * scaleX;
+            CGFloat fy = screenH - ((CGFloat)footScr.y * scaleY);
+            CGFloat hy = screenH - ((CGFloat)headScr.y * scaleY);
+
+            if (!isfinite(fx) || !isfinite(fy) || !isfinite(hy) || hy >= fy) continue;
+
+            CGFloat boxH = MAX(18.0, MIN(screenH * 0.85, fy - hy));
+            CGFloat boxW = MAX(12.0, boxH * 0.50);
+            CGFloat cx = (fx + hx) * 0.5;
+            CGFloat topY = fy - boxH;
+
+            if (cx < -40.0 || cx > screenW + 40.0 || topY < -40.0 || topY > screenH + 40.0) continue;
+
+            IpkEspBox *box = [[IpkEspBox alloc] init];
+            box.rect = CGRectMake(cx - boxW * 0.5, topY, boxW, boxH);
+            box.distance = dist;
+            box.label = [NSString stringWithFormat:@"Enemy [%.0fm]", dist];
+            [IpkLiveEspBoxes() addObject:box];
+            g_lastLiveActorCount++;
+        }
+
+        if (g_lastLiveActorCount > 0) break;
     }
 }
 
 // ============================================================================
-// 4. ICON PNG TĨNH & ICON NGÔI NHÀ (THEO ẢNH 3)
+// 4. ICON PNG TĨNH & ICON NGÔI NHÀ
 // ============================================================================
 static UIImage *IpkCyberIconPng(void) {
     NSString *customPath = [[NSBundle mainBundle] pathForResource:@"mod_icon" ofType:@"png"];
@@ -494,7 +517,7 @@ static UIImage *IpkHomeHouseIcon(void) {
 @end
 
 // ============================================================================
-// 6. GIAO DIỆN GIỐNG HỆT ẢNH 3 (THANH DỌC NGÔI NHÀ / MOD + 5 SWITCH + RVA LOG)
+// 6. GIAO DIỆN CHUẨN ẢNH 3 + BÁM THEO NÚT ICON
 // ============================================================================
 @class IpkUIController;
 
@@ -516,7 +539,7 @@ static UIImage *IpkHomeHouseIcon(void) {
 @interface IpkUIController : NSObject
 @property (nonatomic, strong) IpkPassWindow *win;
 @property (nonatomic, strong) IpkLiveOverlayView *overlayView;
-@property (nonatomic, strong) CADisplayLink *espLink;
+@property (nonatomic, strong) CADisplayLink *frameLink;
 
 @property (nonatomic, strong) UIButton *fabBtn;
 @property (nonatomic, strong) UIView *panel;
@@ -688,7 +711,7 @@ static UIImage *IpkHomeHouseIcon(void) {
     }
 
     g_base = IpkDetectBase();
-    IpkInitIl2CppRuntime();
+    IpkInitIl2Cpp();
     IpkRebuildRvaLog();
 
     CGRect b = [self gameBounds];
@@ -774,7 +797,6 @@ static UIImage *IpkHomeHouseIcon(void) {
     self.topDivider.backgroundColor = [UIColor colorWithRed:0.45 green:0.22 blue:0.75 alpha:0.45];
     [self.panel addSubview:self.topDivider];
 
-    // Cột trái: Ngôi nhà + MOD (giống ảnh 3)
     self.leftSidebar = [[UIView alloc] initWithFrame:CGRectZero];
     self.leftSidebar.backgroundColor = cardBg;
     self.leftSidebar.layer.cornerRadius = 10.0;
@@ -796,7 +818,6 @@ static UIImage *IpkHomeHouseIcon(void) {
     [self.modNavBtn addTarget:self action:@selector(showModTab) forControlEvents:UIControlEventTouchUpInside];
     [self.leftSidebar addSubview:self.modNavBtn];
 
-    // Thẻ Home (Bundles, Thiết bị, Phiên bản)
     self.homeCard = [[UIView alloc] initWithFrame:CGRectZero];
     self.homeCard.backgroundColor = cardBg;
     self.homeCard.layer.cornerRadius = 10.0;
@@ -817,7 +838,6 @@ static UIImage *IpkHomeHouseIcon(void) {
                              bid, machine, osVer, ver, g_baseModName, (unsigned long)g_base];
     [self.homeCard addSubview:self.homeInfoLbl];
 
-    // Cột giữa: 5 Switch + Vòng tròn Switch & Slider (giống ảnh 3)
     self.modMiddleCard = [[UIView alloc] initWithFrame:CGRectZero];
     self.modMiddleCard.backgroundColor = cardBg;
     self.modMiddleCard.layer.cornerRadius = 10.0;
@@ -828,7 +848,7 @@ static UIImage *IpkHomeHouseIcon(void) {
 
     for (int i = 0; i < 5; i++) {
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
-        lbl.text = [NSString stringWithUTF8String:g_modItems[i].title];
+        lbl.text = [NSString stringWithUTF8String:g_heapMods[i].title];
         lbl.textColor = [UIColor whiteColor];
         lbl.font = [UIFont boldSystemFontOfSize:10.5];
         [self.modMiddleCard addSubview:lbl];
@@ -869,7 +889,6 @@ static UIImage *IpkHomeHouseIcon(void) {
     [self.radiusSlider addTarget:self action:@selector(onRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
     [self.modMiddleCard addSubview:self.radiusSlider];
 
-    // Cột phải: RVA LOG (giống ảnh 3)
     self.modRightCard = [[UIView alloc] initWithFrame:CGRectZero];
     self.modRightCard.backgroundColor = cardBg;
     self.modRightCard.layer.cornerRadius = 10.0;
@@ -891,27 +910,35 @@ static UIImage *IpkHomeHouseIcon(void) {
     self.rvaLogView.text = g_rvaLogText;
     [self.modRightCard addSubview:self.rvaLogView];
 
-    // Vòng lặp cập nhật ESP thực tế theo từng khung hình
-    self.espLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayTick)];
-    self.espLink.preferredFramesPerSecond = 30;
-    [self.espLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    self.frameLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayTick)];
+    self.frameLink.preferredFramesPerSecond = 30;
+    [self.frameLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 
     [self layoutSubviewsOnly];
     self.win.hidden = NO;
 }
 
 - (void)onDisplayTick {
-    if (!g_espEnabled && !g_circleEnabled) return;
+    IpkApplyHeapModsTick();
     if (g_espEnabled) {
         IpkUpdateLiveEspBoxes([self gameBounds].size);
     }
-    [self.overlayView setNeedsDisplay];
+    if (g_espEnabled || g_circleEnabled) {
+        [self.overlayView setNeedsDisplay];
+    }
 }
 
 - (void)onFeatureSwitchChanged:(UISwitch *)sender {
     int idx = (int)(sender.tag - 300);
-    IpkToggleModSlot(idx, sender.isOn);
-    self.rvaLogView.text = g_rvaLogText;
+    if (idx >= 0 && idx < 5) {
+        g_heapMods[idx].enabled = sender.isOn;
+        if (!sender.isOn) {
+            snprintf(g_heapMods[idx].status, sizeof(g_heapMods[idx].status), "OFF");
+        }
+        IpkApplyHeapModsTick();
+        IpkRebuildRvaLog();
+        self.rvaLogView.text = g_rvaLogText;
+    }
 }
 
 - (void)onCircleSwitchChanged:(UISwitch *)sender {
@@ -936,11 +963,10 @@ static UIImage *IpkHomeHouseIcon(void) {
         ? [UIColor colorWithRed:0.15 green:0.55 blue:0.32 alpha:1.0]
         : [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
     if (g_espEnabled) {
-        IpkInitIl2CppRuntime();
-        IpkRebuildRvaLog();
-        self.rvaLogView.text = g_rvaLogText;
         IpkUpdateLiveEspBoxes([self gameBounds].size);
     }
+    IpkRebuildRvaLog();
+    self.rvaLogView.text = g_rvaLogText;
     [self.overlayView setNeedsDisplay];
 }
 
@@ -958,6 +984,7 @@ static UIImage *IpkHomeHouseIcon(void) {
     self.modRightCard.hidden = NO;
     self.modNavBtn.backgroundColor = [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
     self.homeNavBtn.backgroundColor = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
+    IpkRebuildRvaLog();
     self.rvaLogView.text = g_rvaLogText;
 }
 
@@ -966,6 +993,7 @@ static UIImage *IpkHomeHouseIcon(void) {
     if (!self.panel.hidden) {
         [self positionPanelFollowingFab:[self gameBounds]];
         [self layoutSubviewsOnly];
+        IpkRebuildRvaLog();
         self.rvaLogView.text = g_rvaLogText;
     }
 }
