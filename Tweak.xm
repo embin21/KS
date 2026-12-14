@@ -304,6 +304,76 @@ static BOOL IpkScanMatchMethod(const char *mname) {
     for (int i = 0; i < 24; i++) if (strcasestr(mname, keys[i])) return YES;
     return NO;
 }
+static void *IpkResolveSymbolAcrossImages(const char *symName) {
+    if (!symName || symName[0] == '\0') return NULL;
+
+    void *sym = dlsym(RTLD_DEFAULT, symName);
+    if (sym) return sym;
+
+    for (int32_t i = 0; i < 4096; i++) {
+        const char *imgPath = _dyld_get_image_name((uint32_t)i);
+        if (!imgPath) break;
+        if (!strstr(imgPath, "UnityFramework") && i != 0) continue;
+
+        void *handle = dlopen(imgPath, RTLD_LAZY | RTLD_NOLOAD);
+        if (!handle) continue;
+        void *found = dlsym(handle, symName);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static void IpkFallbackScanReadableStrings(uintptr_t baseAddr,
+                                           NSMutableArray<NSString *> *outEntries,
+                                           NSUInteger maxItems) {
+    if (!outEntries || baseAddr == 0) return;
+
+    const char *targetTokens[] = {
+        "AimAssist", "AutoAim", "Bullet", "Projectile", "Tracer",
+        "GameCamera", "ViewMatrix", "ProjectionMatrix", "Bounds",
+        "OutlineRenderView", "LineRenderer"
+    };
+    const int tokenCount = 11;
+
+    const struct mach_header_64 *hdr = (const struct mach_header_64 *)baseAddr;
+    if (hdr->magic != MH_MAGIC_64) return;
+
+    uint8_t *cmdPtr = (uint8_t *)(hdr + 1);
+    for (uint32_t c = 0; c < hdr->ncmds && outEntries.count < maxItems; c++) {
+        struct load_command *lc = (struct load_command *)cmdPtr;
+        if (lc->cmd == LC_SEGMENT_64) {
+            struct segment_command_64 *seg = (struct segment_command_64 *)cmdPtr;
+            struct section_64 *sec = (struct section_64 *)(seg + 1);
+            for (uint32_t s = 0; s < seg->nsects && outEntries.count < maxItems; s++) {
+                // CHỈ quét __cstring — an toàn, mọi string null-terminated
+                if (strcmp(sec[s].sectname, "__cstring") != 0) continue;
+
+                uintptr_t secStart = (uintptr_t)(baseAddr + sec[s].addr - seg->vmaddr);
+                size_t secSize = (size_t)sec[s].size;
+                if (secSize == 0 || secSize > 0x4000000) continue;
+
+                const char *cur = (const char *)secStart;
+                const char *end = cur + secSize;
+                while (cur < end && outEntries.count < maxItems) {
+                    size_t avail = (size_t)(end - cur);
+                    size_t len = strnlen(cur, avail);
+                    if (len >= 6 && len <= 96 && len < avail) {
+                        for (int t = 0; t < tokenCount; t++) {
+                            if (strcasestr(cur, targetTokens[t])) {
+                                uint64_t rva = (uint64_t)((uintptr_t)cur - baseAddr);
+                                [outEntries addObject:[NSString stringWithFormat:@"Str %s (+0x%llx)",
+                                                      cur, (unsigned long long)rva]];
+                                break;
+                            }
+                        }
+                    }
+                    cur += (len < avail) ? (len + 1) : (avail > 0 ? avail : 1);
+                }
+            }
+        }
+        cmdPtr += lc->cmdsize;
+    }
+}
 
 static void IpkExecuteReadOnlyScan(void) {
     if (g_scanBase == 0) g_scanBase = IpkScanFindBase();
@@ -311,27 +381,92 @@ static void IpkExecuteReadOnlyScan(void) {
     [g_scanEntries removeAllObjects];
     g_scanAssmTotal = 0; g_scanClsTotal = 0;
 
-    fn_domain_get = (il2cpp_domain_get_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
-    fn_domain_get_assemblies = (il2cpp_domain_get_assemblies_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
-    fn_assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
-    fn_image_get_class_count = (il2cpp_image_get_class_count_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
-    fn_image_get_class = (il2cpp_image_get_class_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
-    fn_class_get_name = (il2cpp_class_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
-    fn_class_get_namespace = (il2cpp_class_get_namespace_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
-    fn_class_get_fields = (il2cpp_class_get_fields_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
-    fn_field_get_name = (il2cpp_field_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
-    fn_field_get_offset = (il2cpp_field_get_offset_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
-    fn_class_get_methods = (il2cpp_class_get_methods_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_methods");
-    fn_method_get_name = (il2cpp_method_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
+    fn_domain_get             = (il2cpp_domain_get_t)IpkResolveSymbolAcrossImages("il2cpp_domain_get");
+    fn_domain_get_assemblies  = (il2cpp_domain_get_assemblies_t)IpkResolveSymbolAcrossImages("il2cpp_domain_get_assemblies");
+    fn_assembly_get_image     = (il2cpp_assembly_get_image_t)IpkResolveSymbolAcrossImages("il2cpp_assembly_get_image");
+    fn_image_get_class_count  = (il2cpp_image_get_class_count_t)IpkResolveSymbolAcrossImages("il2cpp_image_get_class_count");
+    fn_image_get_class        = (il2cpp_image_get_class_t)IpkResolveSymbolAcrossImages("il2cpp_image_get_class");
+    fn_class_get_name         = (il2cpp_class_get_name_t)IpkResolveSymbolAcrossImages("il2cpp_class_get_name");
+    fn_class_get_namespace    = (il2cpp_class_get_namespace_t)IpkResolveSymbolAcrossImages("il2cpp_class_get_namespace");
+    fn_class_get_fields       = (il2cpp_class_get_fields_t)IpkResolveSymbolAcrossImages("il2cpp_class_get_fields");
+    fn_field_get_name         = (il2cpp_field_get_name_t)IpkResolveSymbolAcrossImages("il2cpp_field_get_name");
+    fn_field_get_offset       = (il2cpp_field_get_offset_t)IpkResolveSymbolAcrossImages("il2cpp_field_get_offset");
+    fn_class_get_methods      = (il2cpp_class_get_methods_t)IpkResolveSymbolAcrossImages("il2cpp_class_get_methods");
+    fn_method_get_name        = (il2cpp_method_get_name_t)IpkResolveSymbolAcrossImages("il2cpp_method_get_name");
 
     g_scanIl2CppOk = (fn_domain_get && fn_domain_get_assemblies && fn_assembly_get_image &&
                      fn_image_get_class_count && fn_image_get_class && fn_class_get_name);
 
-    if (!g_scanIl2CppOk) {
-        [g_scanEntries addObject:@"IL2CPP metadata API unavailable"];
-        g_scanDone = YES;
-        return;
+    if (g_scanIl2CppOk) {
+        void *domain = fn_domain_get();
+        size_t aCount = 0;
+        void **assemblies = IpkScanPtrSane(domain) ? fn_domain_get_assemblies(domain, &aCount) : NULL;
+        g_scanAssmTotal = aCount;
+
+        for (size_t a = 0; a < aCount && assemblies; a++) {
+            void *img = fn_assembly_get_image(assemblies[a]);
+            if (!IpkScanPtrSane(img)) continue;
+            size_t cCount = fn_image_get_class_count(img);
+            size_t limit = MIN(cCount, (size_t)3500);
+            for (size_t i = 0; i < limit; i++) {
+                void *klass = fn_image_get_class(img, i);
+                if (!IpkScanPtrSane(klass)) continue;
+                const char *cname = fn_class_get_name(klass);
+                if (!cname || !IpkScanAddrReadable(cname, 4)) continue;
+                g_scanClsTotal++;
+
+                if (IpkScanMatchClass(cname) && g_scanEntries.count < 24) {
+                    const char *ns = fn_class_get_namespace ? fn_class_get_namespace(klass) : "";
+                    if (ns && IpkScanAddrReadable(ns, 1) && ns[0] != '\0') {
+                        [g_scanEntries addObject:[NSString stringWithFormat:@"Cls %s.%s", ns, cname]];
+                    } else {
+                        [g_scanEntries addObject:[NSString stringWithFormat:@"Cls %s", cname]];
+                    }
+                }
+
+                if (fn_class_get_fields && fn_field_get_name && fn_field_get_offset && g_scanEntries.count < 24) {
+                    void *iter = NULL, *field = NULL; int fCount = 0;
+                    while ((field = fn_class_get_fields(klass, &iter)) != NULL && fCount < 3) {
+                        const char *fname = fn_field_get_name(field);
+                        if (!fname || !IpkScanAddrReadable(fname, 2) || !IpkScanMatchField(fname)) continue;
+                        size_t off = fn_field_get_offset(field);
+                        if (off >= 0x8 && off <= 0x2000) {
+                            [g_scanEntries addObject:[NSString stringWithFormat:@"%s.%s (+0x%zx)", cname, fname, off]];
+                            fCount++;
+                            if (g_scanEntries.count >= 24) break;
+                        }
+                    }
+                }
+
+                if (fn_class_get_methods && fn_method_get_name && g_scanEntries.count < 24) {
+                    void *mIter = NULL, *method = NULL; int mCount = 0;
+                    while ((method = fn_class_get_methods(klass, &mIter)) != NULL && mCount < 3) {
+                        const char *mname = fn_method_get_name(method);
+                        if (!mname || !IpkScanAddrReadable(mname, 2) || !IpkScanMatchMethod(mname)) continue;
+                        uintptr_t mPtr = (IpkScanPtrSane(method) && IpkScanAddrReadable(method, sizeof(uintptr_t)))
+                            ? *(uintptr_t *)method : 0;
+                        uint64_t rva = (mPtr > g_scanBase) ? (uint64_t)(mPtr - g_scanBase) : 0;
+                        [g_scanEntries addObject:[NSString stringWithFormat:@"%s::%s (0x%llx)", cname, mname, (unsigned long long)rva]];
+                        mCount++;
+                        if (g_scanEntries.count >= 24) break;
+                    }
+                }
+                if (g_scanEntries.count >= 24) break;
+            }
+            if (g_scanEntries.count >= 24) break;
+        }
     }
+
+    // Always run string fallback nếu còn budget (bổ sung cho IL2CPP scan)
+    if (g_scanEntries.count < 24) {
+        IpkFallbackScanReadableStrings(g_scanBase, g_scanEntries, 24);
+    }
+
+    if (g_scanEntries.count == 0) {
+        [g_scanEntries addObject:@"No matching aim/bullet/camera items"];
+    }
+    g_scanDone = YES;
+}
 
     void *domain = fn_domain_get();
     size_t aCount = 0;
