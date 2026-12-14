@@ -119,15 +119,17 @@ static char* hook_strstr(const char *haystack, const char *needle) {
                    strstr(needle, "UrbanBypass") ||
                    strstr(needle, "Tweak.dylib"))) return NULL;
     return orig_strstr ? orig_strstr(haystack, needle) : NULL;
-}
-
-static int hook_syscall(int number, ...) {
-    if (number == 169) return 0;
+}static int hook_syscall(int number, ...) {
+    if (number == 169) return 0; // SYS_csops
     va_list args; va_start(args, number);
     void *a1 = va_arg(args, void *); void *a2 = va_arg(args, void *);
     void *a3 = va_arg(args, void *); void *a4 = va_arg(args, void *);
     va_end(args);
-    return syscall(number, a1, a2, a3, a4);
+    // Gọi syscall qua dlsym để tránh deprecation warning
+    static int (*real_syscall)(int, ...) = NULL;
+    if (!real_syscall) real_syscall = (int (*)(int, ...))dlsym(RTLD_DEFAULT, "syscall");
+    if (real_syscall) return real_syscall(number, a1, a2, a3, a4);
+    return -1;
 }
 
 static void InstallUrbanBypass(void) {
