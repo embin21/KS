@@ -3,6 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
+#import <mach-o/nlist.h>
 #import <mach/mach.h>
 #import <mach/vm_region.h>
 #import <sys/sysctl.h>
@@ -198,7 +199,7 @@ static void IpkRefreshEnvReport(void) {
 }
 
 // ============================================================================
-// 2. IL2CPP RUNTIME SCANNER
+// 2. IL2CPP RUNTIME SCANNER + SYMTAB RVA SCANNER
 // ============================================================================
 typedef void* (*il2cpp_domain_get_t)(void);
 typedef void** (*il2cpp_domain_get_assemblies_t)(void *domain, size_t *size);
@@ -231,8 +232,10 @@ static int32_t g_scanBaseIdx = -1;
 static NSString *g_scanBaseName = @"UnityFramework";
 static BOOL g_scanDone = NO;
 static BOOL g_scanIl2CppOk = NO;
+static BOOL g_symtabFound = NO;
 static size_t g_scanAssmTotal = 0;
 static size_t g_scanClsTotal = 0;
+static size_t g_symtabTotal = 0;
 static NSMutableArray<NSString *> *g_scanEntries = nil;
 static NSString *g_scanOutputLog = @"";
 
@@ -272,6 +275,7 @@ static uintptr_t IpkScanFindBase(void) {
     return (uintptr_t)_dyld_get_image_header(0);
 }
 
+// --- Filter cho class/method/field IL2CPP ---
 static BOOL IpkScanMatchClass(const char *cname) {
     if (!cname || cname[0] == '\0') return NO;
     const char *keys[] = { "AimAssist", "AutoAim", "Bullet", "Projectile", "Tracer",
@@ -306,10 +310,154 @@ static BOOL IpkScanMatchMethod(const char *mname) {
     return NO;
 }
 
+// --- Filter cho symtab (faster, name-based) ---
+static BOOL IpkMatchSymtabAimEsp(const char *symName) {
+    if (!symName || symName[0] == '\0') return NO;
+
+    const char *skipKeys[] = {
+        "Sprite", "Shader", "Material", "Texture", "Audio", "Sound",
+        "Canvas", "Button", "Scroll", "Animation", "Animator", "Particle",
+        "AppsFlyer", "UnityIAP", "UnityApp", "UnityFacebook",
+        "UnitySetMax", "PlayerSetting", "NEW_PLAYERS", "Adjust",
+        "Firebase", "Facebook", "Swift", "std::__", "___ZTV", "___ZTI"
+    };
+    for (int i = 0; i < 26; i++) {
+        if (strcasestr(symName, skipKeys[i])) return NO;
+    }
+    if (strncasecmp(symName, "_Unity", 6) == 0) return NO;
+    if (strncasecmp(symName, "Unity", 5) == 0) return NO;
+
+    const char *keepKeys[] = {
+        "AimAssist", "AutoAim", "AimBot", "AimAssist", "AimCorrection",
+        "FireBullet", "SpawnBullet", "BulletHit", "ProjectileHit",
+        "ApplyDamage", "TakeDamage", "DealDamage", "CalculateDamage",
+        "GetHealth", "SetHealth", "get_Health", "set_Health",
+        "GetPlayer", "get_Player", "LocalPlayer", "PlayerController",
+        "GetCamera", "MainCamera", "ViewMatrix", "WorldToScreen",
+        "GetTransform", "get_transform", "GetPosition", "get_position"
+    };
+    for (int i = 0; i < 29; i++) {
+        if (strcasestr(symName, keepKeys[i])) return YES;
+    }
+    return NO;
+}
+
+// --- Symtab lookup (single symbol) ---
+static void *IpkSymtabLookupSymbol(uintptr_t baseAddr, const char *symName) {
+    if (!baseAddr || !symName || symName[0] == '\0') return NULL;
+    const struct mach_header_64 *hdr = (const struct mach_header_64 *)baseAddr;
+    if (hdr->magic != MH_MAGIC_64) return NULL;
+
+    struct symtab_command *symtab = NULL;
+    struct segment_command_64 *linkedit = NULL;
+    const struct load_command *lc = (const struct load_command *)(hdr + 1);
+    for (uint32_t i = 0; i < hdr->ncmds; i++) {
+        if (lc->cmd == LC_SYMTAB) symtab = (struct symtab_command *)lc;
+        else if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+            if (strcmp(seg->segname, "__LINKEDIT") == 0) linkedit = (struct segment_command_64 *)lc;
+        }
+        lc = (const struct load_command *)((const uint8_t *)lc + lc->cmdsize);
+    }
+    if (!symtab || !linkedit || symtab->nsyms == 0) return NULL;
+
+    intptr_t slide = 0;
+    for (int32_t i = 0; i < 4096; i++) {
+        if ((uintptr_t)_dyld_get_image_header((uint32_t)i) == baseAddr) {
+            slide = _dyld_get_image_vmaddr_slide((uint32_t)i);
+            break;
+        }
+    }
+    uintptr_t linkeditBase = (uintptr_t)linkedit->vmaddr + slide;
+    const struct nlist_64 *syms = (const struct nlist_64 *)(linkeditBase + symtab->symoff - linkedit->fileoff);
+    const char *strtab = (const char *)(linkeditBase + symtab->stroff - linkedit->fileoff);
+
+    for (uint32_t i = 0; i < symtab->nsyms; i++) {
+        if (syms[i].n_un.n_strx == 0 || syms[i].n_value == 0) continue;
+        const char *name = strtab + syms[i].n_un.n_strx;
+        if (name[0] == '_' && strcmp(name + 1, symName) == 0) {
+            return (void *)((uintptr_t)syms[i].n_value + slide);
+        }
+    }
+    return NULL;
+}
+
+// --- Symtab SCANNER (ra RVA thật cho các symbol Aim/Bullet/ESP) ---
+static void IpkScanSymtabRVA(uintptr_t baseAddr, NSMutableArray<NSString *> *outEntries, NSUInteger maxItems) {
+    if (!baseAddr || !outEntries) return;
+    const struct mach_header_64 *hdr = (const struct mach_header_64 *)baseAddr;
+    if (hdr->magic != MH_MAGIC_64) return;
+
+    struct symtab_command *symtab = NULL;
+    struct segment_command_64 *linkedit = NULL;
+    const struct load_command *lc = (const struct load_command *)(hdr + 1);
+    for (uint32_t i = 0; i < hdr->ncmds; i++) {
+        if (lc->cmd == LC_SYMTAB) symtab = (struct symtab_command *)lc;
+        else if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+            if (strcmp(seg->segname, "__LINKEDIT") == 0) linkedit = (struct segment_command_64 *)lc;
+        }
+        lc = (const struct load_command *)((const uint8_t *)lc + lc->cmdsize);
+    }
+    if (!symtab || !linkedit || symtab->nsyms == 0) {
+        [outEntries addObject:@"[SYMTAB] Stripped (no symbols)"];
+        return;
+    }
+    g_symtabTotal = symtab->nsyms;
+    g_symtabFound = YES;
+
+    intptr_t slide = 0;
+    for (int32_t i = 0; i < 4096; i++) {
+        if ((uintptr_t)_dyld_get_image_header((uint32_t)i) == baseAddr) {
+            slide = _dyld_get_image_vmaddr_slide((uint32_t)i);
+            break;
+        }
+    }
+    uintptr_t linkeditBase = (uintptr_t)linkedit->vmaddr + slide;
+    const struct nlist_64 *syms = (const struct nlist_64 *)(linkeditBase + symtab->symoff - linkedit->fileoff);
+    const char *strtab = (const char *)(linkeditBase + symtab->stroff - linkedit->fileoff);
+
+    int hits = 0;
+    for (uint32_t i = 0; i < symtab->nsyms && hits < (int)maxItems; i++) {
+        if (syms[i].n_un.n_strx == 0 || syms[i].n_value == 0) continue;
+        if ((syms[i].n_type & N_TYPE) != N_SECT) continue; // chỉ lấy code section
+
+        const char *name = strtab + syms[i].n_un.n_strx;
+        if (!IpkMatchSymtabAimEsp(name)) continue;
+
+        // RVA = actual addr - image base (baseAddr đã là header thật)
+        uintptr_t actual = (uintptr_t)syms[i].n_value + slide;
+        uint64_t rva = (uint64_t)(actual - baseAddr);
+        [outEntries addObject:[NSString stringWithFormat:@"[RVA 0x%llx] %s",
+                               (unsigned long long)rva, name]];
+        hits++;
+    }
+
+    if (hits == 0) {
+        [outEntries addObject:[NSString stringWithFormat:@"[SYMTAB] %u symbols, 0 matched Aim/ESP filter",
+                               symtab->nsyms]];
+    }
+}
+
 static void *IpkResolveSymbolAcrossImages(const char *symName) {
     if (!symName || symName[0] == '\0') return NULL;
     void *sym = dlsym(RTLD_DEFAULT, symName);
     if (sym) return sym;
+
+    uintptr_t ufBase = 0;
+    for (int32_t i = 0; i < 4096; i++) {
+        const char *p = _dyld_get_image_name((uint32_t)i);
+        if (!p) break;
+        if (strstr(p, "UnityFramework")) {
+            ufBase = (uintptr_t)_dyld_get_image_header((uint32_t)i);
+            break;
+        }
+    }
+    if (ufBase) {
+        void *found = IpkSymtabLookupSymbol(ufBase, symName);
+        if (found) return found;
+    }
+
     for (int32_t i = 0; i < 4096; i++) {
         const char *imgPath = _dyld_get_image_name((uint32_t)i);
         if (!imgPath) break;
@@ -322,37 +470,50 @@ static void *IpkResolveSymbolAcrossImages(const char *symName) {
     return NULL;
 }
 
-// ---------- String scanner with Aim/Bullet/ESP filter ----------
+// --- String scanner (fallback, ra offset chứ không phải RVA) ---
 static BOOL IpkMatchAimBulletEsp(const char *name) {
     if (!name || name[0] == '\0') return NO;
-
     const char *skipKeys[] = {
         "Sprite", "Shader", "Material", "Texture", "Audio", "Sound",
-        "Canvas", "Button", "Scroll", "Animation", "Animator", "Particle"
+        "Canvas", "Button", "Scroll", "Animation", "Animator", "Particle",
+        "AppsFlyer", "UnityIAP", "UnityApp", "UnityFacebook", "UnityEngine",
+        "UnitySetMax", "Player Setting", "PlayerSettings", "NEW_PLAYERS",
+        "SK2", "Adjust", "Firebase", "Facebook"
     };
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 25; i++) {
         if (strcasestr(name, skipKeys[i])) return NO;
     }
+    if (strncasecmp(name, "Unity", 5) == 0) return NO;
+    if (name[0] == '[' && strncasecmp(name + 1, "Unity", 5) == 0) return NO;
+    if (name[0] == '[' && strncasecmp(name + 1, "Apps", 4) == 0) return NO;
 
     const char *keepKeys[] = {
         "Aim", "AutoAim", "AimAssist", "Recoil", "Spread",
         "Bullet", "Projectile", "Ballistic", "Penetration", "Hitbox", "Damage",
-        "Player", "Character", "Enemy", "Bot", "Actor", "Pawn", "Unit",
+        "Player", "Character", "Enemy", "Bot", "Actor", "Pawn",
         "Health", "IsDead", "Team", "Position", "Bone", "Head",
         "Camera", "ViewMatrix", "ProjectionMatrix", "WorldToScreen",
         "Bounds", "Outline", "Tracer", "LineRenderer"
     };
-    for (int i = 0; i < 32; i++) {
-        if (strcasestr(name, keepKeys[i])) return YES;
+    for (int i = 0; i < 31; i++) {
+        if (strcasestr(name, keepKeys[i])) {
+            size_t tlen = strlen(keepKeys[i]);
+            if (tlen < 5) {
+                const char *p = name;
+                while ((p = strcasestr(p, keepKeys[i])) != NULL) {
+                    char next = *(p + tlen);
+                    if (!((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') ||
+                          (next >= '0' && next <= '9') || next == '_')) return YES;
+                    p++;
+                }
+            } else return YES;
+        }
     }
     return NO;
 }
 
-static void IpkScanAimBulletEspStrings(uintptr_t baseAddr,
-                                       NSMutableArray<NSString *> *outEntries,
-                                       NSUInteger maxItems) {
+static void IpkScanAimBulletEspStrings(uintptr_t baseAddr, NSMutableArray<NSString *> *outEntries, NSUInteger maxItems) {
     if (!outEntries || baseAddr == 0) return;
-
     const struct mach_header_64 *hdr = (const struct mach_header_64 *)baseAddr;
     if (hdr->magic != MH_MAGIC_64) return;
 
@@ -364,11 +525,9 @@ static void IpkScanAimBulletEspStrings(uintptr_t baseAddr,
             struct section_64 *sec = (struct section_64 *)(seg + 1);
             for (uint32_t s = 0; s < seg->nsects && outEntries.count < maxItems; s++) {
                 if (strcmp(sec[s].sectname, "__cstring") != 0) continue;
-
                 uintptr_t secStart = (uintptr_t)(baseAddr + sec[s].addr - seg->vmaddr);
                 size_t secSize = (size_t)sec[s].size;
                 if (secSize == 0 || secSize > 0x4000000) continue;
-
                 const char *cur = (const char *)secStart;
                 const char *end = cur + secSize;
                 while (cur < end && outEntries.count < maxItems) {
@@ -376,18 +535,14 @@ static void IpkScanAimBulletEspStrings(uintptr_t baseAddr,
                     size_t len = strnlen(cur, avail);
                     if (len >= 5 && len <= 96 && len < avail && IpkMatchAimBulletEsp(cur)) {
                         uint64_t off = (uint64_t)((uintptr_t)cur - baseAddr);
-                        [outEntries addObject:[NSString stringWithFormat:@"%s (+0x%llx)",
-                                               cur, (unsigned long long)off]];
+                        [outEntries addObject:[NSString stringWithFormat:@"[STR +0x%llx] %s",
+                                               (unsigned long long)off, cur]];
                     }
                     cur += (len < avail) ? (len + 1) : (avail > 0 ? avail : 1);
                 }
             }
         }
         cmdPtr += lc->cmdsize;
-    }
-
-    if (outEntries.count == 0) {
-        [outEntries addObject:@"No Aim/Bullet/ESP strings found"];
     }
 }
 
@@ -396,7 +551,33 @@ static void IpkExecuteReadOnlyScan(void) {
     if (!g_scanEntries) g_scanEntries = [NSMutableArray array];
     [g_scanEntries removeAllObjects];
     g_scanAssmTotal = 0; g_scanClsTotal = 0;
+    g_symtabFound = NO; g_symtabTotal = 0;
 
+    // === DIAGNOSTIC: metadata files ===
+    {
+        NSString *bp = [[NSBundle mainBundle] bundlePath];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray *paths = @[
+            [bp stringByAppendingPathComponent:@"Data/Managed/Metadata/global-metadata.dat"],
+            [bp stringByAppendingPathComponent:@"Data/Managed/Assembly-CSharp.dll"],
+            [bp stringByAppendingPathComponent:@"Frameworks/UnityFramework.framework/Data/Managed/Metadata/global-metadata.dat"],
+            [bp stringByAppendingPathComponent:@"Data/Managed/Assembly-CSharp-firstpass.dll"]
+        ];
+        NSArray *labels = @[@"metadata.dat", @"CSharp.dll", @"metadata(fw)", @"CSharpFP.dll"];
+        for (NSUInteger i = 0; i < paths.count; i++) {
+            BOOL exists = [fm fileExistsAtPath:paths[i]];
+            [g_scanEntries addObject:[NSString stringWithFormat:@"%@: %@",
+                labels[i], exists ? @"YES" : @"NO"]];
+        }
+    }
+
+    // === SYMTAB RVA SCAN (ưu tiên — ra RVA thật) ===
+    if (g_scanEntries.count < 40) {
+        [g_scanEntries addObject:@"--- SYMTAB RVA SCAN ---"];
+        IpkScanSymtabRVA(g_scanBase, g_scanEntries, 40);
+    }
+
+    // === IL2CPP API scan ===
     fn_domain_get             = (il2cpp_domain_get_t)IpkResolveSymbolAcrossImages("il2cpp_domain_get");
     fn_domain_get_assemblies  = (il2cpp_domain_get_assemblies_t)IpkResolveSymbolAcrossImages("il2cpp_domain_get_assemblies");
     fn_assembly_get_image     = (il2cpp_assembly_get_image_t)IpkResolveSymbolAcrossImages("il2cpp_assembly_get_image");
@@ -414,6 +595,7 @@ static void IpkExecuteReadOnlyScan(void) {
                      fn_image_get_class_count && fn_image_get_class && fn_class_get_name);
 
     if (g_scanIl2CppOk) {
+        [g_scanEntries addObject:@"--- IL2CPP CLASS SCAN ---"];
         void *domain = fn_domain_get();
         size_t aCount = 0;
         void **assemblies = IpkScanPtrSane(domain) ? fn_domain_get_assemblies(domain, &aCount) : NULL;
@@ -431,7 +613,7 @@ static void IpkExecuteReadOnlyScan(void) {
                 if (!cname || !IpkScanAddrReadable(cname, 4)) continue;
                 g_scanClsTotal++;
 
-                if (IpkScanMatchClass(cname) && g_scanEntries.count < 24) {
+                if (IpkScanMatchClass(cname) && g_scanEntries.count < 60) {
                     const char *ns = fn_class_get_namespace ? fn_class_get_namespace(klass) : "";
                     if (ns && IpkScanAddrReadable(ns, 1) && ns[0] != '\0') {
                         [g_scanEntries addObject:[NSString stringWithFormat:@"Cls %s.%s", ns, cname]];
@@ -440,21 +622,7 @@ static void IpkExecuteReadOnlyScan(void) {
                     }
                 }
 
-                if (fn_class_get_fields && fn_field_get_name && fn_field_get_offset && g_scanEntries.count < 24) {
-                    void *iter = NULL, *field = NULL; int fCount = 0;
-                    while ((field = fn_class_get_fields(klass, &iter)) != NULL && fCount < 3) {
-                        const char *fname = fn_field_get_name(field);
-                        if (!fname || !IpkScanAddrReadable(fname, 2) || !IpkScanMatchField(fname)) continue;
-                        size_t off = fn_field_get_offset(field);
-                        if (off >= 0x8 && off <= 0x2000) {
-                            [g_scanEntries addObject:[NSString stringWithFormat:@"%s.%s (+0x%zx)", cname, fname, off]];
-                            fCount++;
-                            if (g_scanEntries.count >= 24) break;
-                        }
-                    }
-                }
-
-                if (fn_class_get_methods && fn_method_get_name && g_scanEntries.count < 24) {
+                if (fn_class_get_methods && fn_method_get_name && g_scanEntries.count < 60) {
                     void *mIter = NULL, *method = NULL; int mCount = 0;
                     while ((method = fn_class_get_methods(klass, &mIter)) != NULL && mCount < 3) {
                         const char *mname = fn_method_get_name(method);
@@ -462,23 +630,26 @@ static void IpkExecuteReadOnlyScan(void) {
                         uintptr_t mPtr = (IpkScanPtrSane(method) && IpkScanAddrReadable(method, sizeof(uintptr_t)))
                             ? *(uintptr_t *)method : 0;
                         uint64_t rva = (mPtr > g_scanBase) ? (uint64_t)(mPtr - g_scanBase) : 0;
-                        [g_scanEntries addObject:[NSString stringWithFormat:@"%s::%s (0x%llx)", cname, mname, (unsigned long long)rva]];
+                        [g_scanEntries addObject:[NSString stringWithFormat:@"%s::%s (RVA 0x%llx)",
+                                                  cname, mname, (unsigned long long)rva]];
                         mCount++;
-                        if (g_scanEntries.count >= 24) break;
+                        if (g_scanEntries.count >= 60) break;
                     }
                 }
-                if (g_scanEntries.count >= 24) break;
+                if (g_scanEntries.count >= 60) break;
             }
-            if (g_scanEntries.count >= 24) break;
+            if (g_scanEntries.count >= 60) break;
         }
     }
 
-    if (g_scanEntries.count < 24) {
-        IpkScanAimBulletEspStrings(g_scanBase, g_scanEntries, 24);
+    // === STRING SCAN fallback ===
+    if (g_scanEntries.count < 60) {
+        [g_scanEntries addObject:@"--- STRING HINT SCAN ---"];
+        IpkScanAimBulletEspStrings(g_scanBase, g_scanEntries, 70);
     }
 
     if (g_scanEntries.count == 0) {
-        [g_scanEntries addObject:@"No matching aim/bullet/camera items"];
+        [g_scanEntries addObject:@"No matching items"];
     }
     g_scanDone = YES;
 }
@@ -487,9 +658,9 @@ static NSString *IpkFormatScanLog(void) {
     if (!g_scanDone) IpkExecuteReadOnlyScan();
     NSMutableString *sb = [NSMutableString string];
     [sb appendFormat:@"Mod: %@ (#%d) @ 0x%lx\n", g_scanBaseName, g_scanBaseIdx, (unsigned long)g_scanBase];
-    [sb appendFormat:@"IL2CPP:%@ | Assm:%zu Cls:%zu\n",
-     g_scanIl2CppOk ? @"OK" : @"N/A", g_scanAssmTotal, g_scanClsTotal];
-    [sb appendString:@"--- RUNTIME SCAN LOG ---\n"];
+    [sb appendFormat:@"IL2CPP:%@ | Assm:%zu Cls:%zu | Symtab:%zu\n",
+     g_scanIl2CppOk ? @"OK" : @"N/A", g_scanAssmTotal, g_scanClsTotal, g_symtabTotal];
+    [sb appendString:@"--- SCAN LOG ---\n"];
     for (NSString *line in g_scanEntries) [sb appendFormat:@"• %@\n", line];
     g_scanOutputLog = [sb copy];
     return g_scanOutputLog;
@@ -855,7 +1026,7 @@ static UIImage *IpkMakeHomeIcon(void) {
     [self.panel addSubview:self.scanCard];
 
     self.scanHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.scanHeaderLbl.text = @"IL2CPP RUNTIME SCAN";
+    self.scanHeaderLbl.text = @"RVA & STRING SCAN";
     self.scanHeaderLbl.textColor = [UIColor colorWithRed:0.75 green:0.52 blue:1.0 alpha:1.0];
     self.scanHeaderLbl.font = [UIFont boldSystemFontOfSize:10.5];
     [self.scanCard addSubview:self.scanHeaderLbl];
@@ -875,7 +1046,7 @@ static UIImage *IpkMakeHomeIcon(void) {
     self.scanView.textContainerInset = UIEdgeInsetsMake(0, 0, 0, 0);
     self.scanView.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
     self.scanView.font = [UIFont monospacedSystemFontOfSize:8.5 weight:UIFontWeightRegular];
-    self.scanView.text = @"Tap SCAN to start IL2CPP scan...";
+    self.scanView.text = @"Tap RESCAN to start scan...";
     [self.scanCard addSubview:self.scanView];
 
     self.btnCopyLog = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -939,7 +1110,7 @@ static UIImage *IpkMakeHomeIcon(void) {
 }
 
 - (void)triggerRescan {
-    self.scanView.text = @"Scanning IL2CPP classes, methods, fields...";
+    self.scanView.text = @"Scanning symtab RVA + IL2CPP + strings...";
     self.btnCopyLog.hidden = YES;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         g_scanDone = NO;
