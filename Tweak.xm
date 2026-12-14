@@ -308,15 +308,12 @@ static BOOL IpkScanMatchMethod(const char *mname) {
 
 static void *IpkResolveSymbolAcrossImages(const char *symName) {
     if (!symName || symName[0] == '\0') return NULL;
-
     void *sym = dlsym(RTLD_DEFAULT, symName);
     if (sym) return sym;
-
     for (int32_t i = 0; i < 4096; i++) {
         const char *imgPath = _dyld_get_image_name((uint32_t)i);
         if (!imgPath) break;
         if (!strstr(imgPath, "UnityFramework") && i != 0) continue;
-
         void *handle = dlopen(imgPath, RTLD_LAZY | RTLD_NOLOAD);
         if (!handle) continue;
         void *found = dlsym(handle, symName);
@@ -325,17 +322,36 @@ static void *IpkResolveSymbolAcrossImages(const char *symName) {
     return NULL;
 }
 
-static void IpkFallbackScanReadableStrings(uintptr_t baseAddr,
-                                           NSMutableArray<NSString *> *outEntries,
-                                           NSUInteger maxItems) {
-    if (!outEntries || baseAddr == 0) return;
+// ---------- NEW: String scanner với filter Aim/Bullet/ESP ----------
+static BOOL IpkMatchAimBulletEsp(const char *name) {
+    if (!name || name[0] == '\0') return NO;
 
-    const char *targetTokens[] = {
-        "AimAssist", "AutoAim", "Bullet", "Projectile", "Tracer",
-        "GameCamera", "ViewMatrix", "ProjectionMatrix", "Bounds",
-        "OutlineRenderView", "LineRenderer"
+    const char *skipKeys[] = {
+        "Sprite", "Shader", "Material", "Texture", "Audio", "Sound",
+        "Canvas", "Button", "Scroll", "Animation", "Animator", "Particle"
     };
-    const int tokenCount = 11;
+    for (int i = 0; i < 12; i++) {
+        if (strcasestr(name, skipKeys[i])) return NO;
+    }
+
+    const char *keepKeys[] = {
+        "Aim", "AutoAim", "AimAssist", "Recoil", "Spread",
+        "Bullet", "Projectile", "Ballistic", "Penetration", "Hitbox", "Damage",
+        "Player", "Character", "Enemy", "Bot", "Actor", "Pawn", "Unit",
+        "Health", "IsDead", "Team", "Position", "Bone", "Head",
+        "Camera", "ViewMatrix", "ProjectionMatrix", "WorldToScreen",
+        "Bounds", "Outline", "Tracer", "LineRenderer"
+    };
+    for (int i = 0; i < 32; i++) {
+        if (strcasestr(name, keepKeys[i])) return YES;
+    }
+    return NO;
+}
+
+static void IpkScanAimBulletEspStrings(uintptr_t baseAddr,
+                                       NSMutableArray<NSString *> *outEntries,
+                                       NSUInteger maxItems) {
+    if (!outEntries || baseAddr == 0) return;
 
     const struct mach_header_64 *hdr = (const struct mach_header_64 *)baseAddr;
     if (hdr->magic != MH_MAGIC_64) return;
@@ -347,6 +363,7 @@ static void IpkFallbackScanReadableStrings(uintptr_t baseAddr,
             struct segment_command_64 *seg = (struct segment_command_64 *)cmdPtr;
             struct section_64 *sec = (struct section_64 *)(seg + 1);
             for (uint32_t s = 0; s < seg->nsects && outEntries.count < maxItems; s++) {
+                // Chỉ quét __cstring để đảm bảo null-terminated (an toàn)
                 if (strcmp(sec[s].sectname, "__cstring") != 0) continue;
 
                 uintptr_t secStart = (uintptr_t)(baseAddr + sec[s].addr - seg->vmaddr);
@@ -358,21 +375,20 @@ static void IpkFallbackScanReadableStrings(uintptr_t baseAddr,
                 while (cur < end && outEntries.count < maxItems) {
                     size_t avail = (size_t)(end - cur);
                     size_t len = strnlen(cur, avail);
-                    if (len >= 6 && len <= 96 && len < avail) {
-                        for (int t = 0; t < tokenCount; t++) {
-                            if (strcasestr(cur, targetTokens[t])) {
-                                uint64_t rva = (uint64_t)((uintptr_t)cur - baseAddr);
-                                [outEntries addObject:[NSString stringWithFormat:@"Str %s (+0x%llx)",
-                                                      cur, (unsigned long long)rva]];
-                                break;
-                            }
-                        }
+                    if (len >= 5 && len <= 96 && len < avail && IpkMatchAimBulletEsp(cur)) {
+                        uint64_t off = (uint64_t)((uintptr_t)cur - baseAddr);
+                        [outEntries addObject:[NSString stringWithFormat:@"%s (+0x%llx)",
+                                               cur, (unsigned long long)off]];
                     }
                     cur += (len < avail) ? (len + 1) : (avail > 0 ? avail : 1);
                 }
             }
         }
         cmdPtr += lc->cmdsize;
+    }
+
+    if (outEntries.count == 0) {
+        [outEntries addObject:@"No Aim/Bullet/ESP strings found"];
     }
 }
 
@@ -458,8 +474,9 @@ static void IpkExecuteReadOnlyScan(void) {
         }
     }
 
+    // String fallback scan (new comprehensive version)
     if (g_scanEntries.count < 24) {
-        IpkFallbackScanReadableStrings(g_scanBase, g_scanEntries, 24);
+        IpkScanAimBulletEspStrings(g_scanBase, g_scanEntries, 24);
     }
 
     if (g_scanEntries.count == 0) {
@@ -576,6 +593,7 @@ static UIImage *IpkMakeHomeIcon(void) {
 @property (nonatomic, strong) UILabel *scanHeaderLbl;
 @property (nonatomic, strong) UITextView *scanView;
 @property (nonatomic, strong) UIButton *rescanBtn;
+@property (nonatomic, strong) UIButton *copyLogBtn;
 + (instancetype)shared;
 - (UIWindowScene *)activeScene;
 - (void)setup;
@@ -678,9 +696,11 @@ static UIImage *IpkMakeHomeIcon(void) {
     self.logView.frame = CGRectMake(8, 26, cw - 16, MAX(40.0, bodyH - 34.0));
 
     self.scanCard.frame = CGRectMake(cx, bodyY, cw, bodyH);
-    self.scanHeaderLbl.frame = CGRectMake(10, 6, cw - 80, 18);
+    self.scanHeaderLbl.frame = CGRectMake(10, 6, MAX(40.0, cw - 80), 18);
     self.rescanBtn.frame = CGRectMake(cw - 70, 4, 62, 22);
-    self.scanView.frame = CGRectMake(8, 30, cw - 16, MAX(40.0, bodyH - 38.0));
+    // scanView chiếm phần trên, chừa chỗ cho Copy button ở dưới
+    self.scanView.frame = CGRectMake(8, 28, cw - 16, MAX(20.0, bodyH - 54.0));
+    self.copyLogBtn.frame = CGRectMake(8, bodyH - 24, cw - 16, 20);
 }
 
 - (void)setup {
@@ -861,12 +881,28 @@ static UIImage *IpkMakeHomeIcon(void) {
     self.scanView.text = @"Tap SCAN to start IL2CPP scan...";
     [self.scanCard addSubview:self.scanView];
 
+    // Nút COPY LOG — ẩn cho tới khi scan xong
+    self.copyLogBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.copyLogBtn.backgroundColor = darkBg;
+    self.copyLogBtn.layer.cornerRadius = 5.0;
+    self.copyLogBtn.layer.borderWidth = 1.0;
+    self.copyLogBtn.layer.borderColor = borderV.CGColor;
+    [self.copyLogBtn setTitle:@"COPY LOG" forState:UIControlStateNormal];
+    [self.copyLogBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.copyLogBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
+    [self.copyLogBtn addTarget:self action:@selector(copyScanLog) forControlEvents:UIControlEventTouchUpInside];
+    self.copyLogBtn.hidden = YES;
+    [self.scanCard addSubview:self.copyLogBtn];
+
     self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(onTick)];
     self.link.preferredFramesPerSecond = 30;
     [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 
     [self layoutMenu];
     self.win.hidden = NO;
+
+    // FIX: Tab Home hiển thị info ngay khi panel mở
+    [self showHome];
 }
 
 - (void)onTick {
@@ -898,17 +934,36 @@ static UIImage *IpkMakeHomeIcon(void) {
 - (void)showScan {
     self.homeCard.hidden = YES; self.logCard.hidden = YES; self.scanCard.hidden = NO;
     [self setTabHighlight:self.scanTabBtn all:@[self.homeBtn, self.checkTabBtn, self.scanTabBtn]];
-    if (!g_scanDone) [self triggerRescan];
-    else self.scanView.text = g_scanOutputLog;
+    if (!g_scanDone) {
+        self.copyLogBtn.hidden = YES;
+        [self triggerRescan];
+    } else {
+        self.scanView.text = g_scanOutputLog;
+        self.copyLogBtn.hidden = NO;
+    }
 }
 
 - (void)triggerRescan {
     self.scanView.text = @"Scanning IL2CPP classes, methods, fields...";
+    self.copyLogBtn.hidden = YES;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         g_scanDone = NO;
         g_scanEntries = nil;
         NSString *log = IpkFormatScanLog();
-        dispatch_async(dispatch_get_main_queue(), ^{ self.scanView.text = log; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.scanView.text = log;
+            self.copyLogBtn.hidden = NO;
+        });
+    });
+}
+
+- (void)copyScanLog {
+    NSString *text = g_scanOutputLog.length > 0 ? g_scanOutputLog : self.scanView.text;
+    if (text.length == 0) return;
+    [UIPasteboard generalPasteboard].string = text;
+    [self.copyLogBtn setTitle:@"COPIED!" forState:UIControlStateNormal];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.copyLogBtn setTitle:@"COPY LOG" forState:UIControlStateNormal];
     });
 }
 
