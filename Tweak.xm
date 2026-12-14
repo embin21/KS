@@ -12,7 +12,7 @@
 #import <dlfcn.h>
 
 // ============================================================================
-// 1. IL2CPP RUNTIME API + QUÉT ĐỘNG CLASS, METHOD POINTER & FIELD OFFSET
+// 1. IL2CPP RUNTIME API AN TOÀN (CHỐNG CRASH / EXC_BAD_ACCESS)
 // ============================================================================
 typedef struct { float x, y, z; } IpkVec3;
 
@@ -22,11 +22,7 @@ typedef void* (*il2cpp_assembly_get_image_t)(void *assembly);
 typedef size_t (*il2cpp_image_get_class_count_t)(void *image);
 typedef void* (*il2cpp_image_get_class_t)(void *image, size_t index);
 typedef const char* (*il2cpp_class_get_name_t)(void *klass);
-typedef const char* (*il2cpp_class_get_namespace_t)(void *klass);
 typedef void* (*il2cpp_class_get_method_from_name_t)(void *klass, const char *name, int argsCount);
-typedef void* (*il2cpp_class_get_fields_t)(void *klass, void **iter);
-typedef const char* (*il2cpp_field_get_name_t)(void *field);
-typedef size_t (*il2cpp_field_get_offset_t)(void *field);
 typedef void* (*il2cpp_type_get_object_t)(void *type);
 typedef void* (*il2cpp_class_get_type_t)(void *klass);
 typedef void* (*il2cpp_resolve_icall_t)(const char *name);
@@ -37,11 +33,7 @@ static il2cpp_assembly_get_image_t fn_assembly_get_image = NULL;
 static il2cpp_image_get_class_count_t fn_image_get_class_count = NULL;
 static il2cpp_image_get_class_t fn_image_get_class = NULL;
 static il2cpp_class_get_name_t fn_class_get_name = NULL;
-static il2cpp_class_get_namespace_t fn_class_get_namespace = NULL;
 static il2cpp_class_get_method_from_name_t fn_class_get_method = NULL;
-static il2cpp_class_get_fields_t fn_class_get_fields = NULL;
-static il2cpp_field_get_name_t fn_field_get_name = NULL;
-static il2cpp_field_get_offset_t fn_field_get_offset = NULL;
 static il2cpp_type_get_object_t fn_type_get_object = NULL;
 static il2cpp_class_get_type_t fn_class_get_type = NULL;
 static il2cpp_resolve_icall_t fn_resolve_icall = NULL;
@@ -70,15 +62,27 @@ static void *g_actorSysTypes[8] = { NULL };
 static NSString *g_actorClassNames[8] = { nil };
 static int g_actorTypeCount = 0;
 
-static void *g_weaponSysTypes[6] = { NULL };
-static NSString *g_weaponClassNames[6] = { nil };
-static int g_weaponTypeCount = 0;
-
 static NSMutableArray<NSString *> *g_sampledCombatClasses = nil;
 
-static BOOL IpkIsValidPtr(const void *p) {
+static BOOL IpkIsSafeObjPtr(const void *p) {
     uintptr_t v = (uintptr_t)p;
-    return (v > 0x100000000ULL && v < 0x3000000000ULL && (v % 4 == 0));
+    return (v >= 0x100000000ULL && v <= 0x2FFFFFFFFFULL && (v % 8 == 0));
+}
+
+static BOOL IpkIsReadableAddr(const void *addr, size_t len) {
+    if (!addr || len == 0) return NO;
+    vm_address_t qAddr = (vm_address_t)addr;
+    vm_size_t qSize = 0;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    vm_region_basic_info_data_64_t info;
+    mach_port_t objName = MACH_PORT_NULL;
+    kern_return_t kr = vm_region_64(mach_task_self(), &qAddr, &qSize, VM_REGION_BASIC_INFO_64,
+                                   (vm_region_info_t)&info, &count, &objName);
+    if (kr != KERN_SUCCESS) return NO;
+    uintptr_t start = (uintptr_t)addr;
+    uintptr_t end = start + len;
+    if (start < (uintptr_t)qAddr || end > (uintptr_t)qAddr + (uintptr_t)qSize) return NO;
+    return ((info.protection & VM_PROT_READ) != 0);
 }
 
 static void *IpkClassToSystemType(void *klass) {
@@ -97,17 +101,7 @@ static void IpkAddActorType(void *sysT, NSString *nameStr) {
     g_actorTypeCount++;
 }
 
-static void IpkAddWeaponType(void *sysT, NSString *nameStr) {
-    if (!sysT || !nameStr || g_weaponTypeCount >= 6) return;
-    for (int i = 0; i < g_weaponTypeCount; i++) {
-        if (g_weaponSysTypes[i] == sysT) return;
-    }
-    g_weaponSysTypes[g_weaponTypeCount] = sysT;
-    g_weaponClassNames[g_weaponTypeCount] = nameStr;
-    g_weaponTypeCount++;
-}
-
-static BOOL IpkIsExcludedUiOrSettingClass(const char *cname) {
+static BOOL IpkIsExcludedClass(const char *cname) {
     if (!cname || cname[0] == '\0') return YES;
     if (strcasestr(cname, "Settings") || strcasestr(cname, "Setting") ||
         strcasestr(cname, "Config") || strcasestr(cname, "Data") ||
@@ -117,14 +111,15 @@ static BOOL IpkIsExcludedUiOrSettingClass(const char *cname) {
         strcasestr(cname, "Ad") || strcasestr(cname, "Pool") ||
         strcasestr(cname, "Button") || strcasestr(cname, "Panel") ||
         strcasestr(cname, "Shop") || strcasestr(cname, "Skin") ||
-        strcasestr(cname, "Pick")) {
+        strcasestr(cname, "Pick") || strcasestr(cname, "Selector") ||
+        strcasestr(cname, "Rule") || strcasestr(cname, "Entry")) {
         return YES;
     }
     return NO;
 }
 
 static BOOL IpkIsCombatActorClass(const char *cname) {
-    if (IpkIsExcludedUiOrSettingClass(cname)) return NO;
+    if (IpkIsExcludedClass(cname)) return NO;
     return (strcasestr(cname, "player") != NULL ||
             strcasestr(cname, "character") != NULL ||
             strcasestr(cname, "enemy") != NULL ||
@@ -132,26 +127,16 @@ static BOOL IpkIsCombatActorClass(const char *cname) {
             strcasestr(cname, "bot") != NULL ||
             strcasestr(cname, "unit") != NULL ||
             strcasestr(cname, "fighter") != NULL ||
-            strcasestr(cname, "actor") != NULL ||
-            strcasestr(cname, "pawn") != NULL);
-}
-
-static BOOL IpkIsCombatWeaponClass(const char *cname) {
-    if (IpkIsExcludedUiOrSettingClass(cname)) return NO;
-    return (strcasestr(cname, "weapon") != NULL ||
-            strcasestr(cname, "gun") != NULL ||
-            strcasestr(cname, "shoot") != NULL ||
-            strcasestr(cname, "fire") != NULL ||
-            strcasestr(cname, "recoil") != NULL ||
-            strcasestr(cname, "attack") != NULL);
+            strcasestr(cname, "actor") != NULL);
 }
 
 static uintptr_t IpkResolveClassMethodPtr(void *klass, const char *methodName) {
     if (!klass || !methodName || !fn_class_get_method) return 0;
     for (int argc = 0; argc <= 3; argc++) {
         void *mInfo = fn_class_get_method(klass, methodName, argc);
-        if (mInfo && *(uintptr_t *)mInfo > 0x100000000ULL) {
-            return *(uintptr_t *)mInfo;
+        if (IpkIsSafeObjPtr(mInfo) && IpkIsReadableAddr(mInfo, sizeof(uintptr_t))) {
+            uintptr_t ptr = *(uintptr_t *)mInfo;
+            if (ptr > 0x100000000ULL) return ptr;
         }
     }
     return 0;
@@ -166,11 +151,7 @@ static void IpkInitIl2Cpp(void) {
     fn_image_get_class_count = (il2cpp_image_get_class_count_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
     fn_image_get_class = (il2cpp_image_get_class_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
     fn_class_get_name = (il2cpp_class_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
-    fn_class_get_namespace = (il2cpp_class_get_namespace_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
     fn_class_get_method = (il2cpp_class_get_method_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
-    fn_class_get_fields = (il2cpp_class_get_fields_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
-    fn_field_get_name = (il2cpp_field_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
-    fn_field_get_offset = (il2cpp_field_get_offset_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
     fn_type_get_object = (il2cpp_type_get_object_t)dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
     fn_class_get_type = (il2cpp_class_get_type_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
     fn_resolve_icall = (il2cpp_resolve_icall_t)dlsym(RTLD_DEFAULT, "il2cpp_resolve_icall");
@@ -195,35 +176,29 @@ static void IpkInitIl2Cpp(void) {
         fn_image_get_class_count && fn_image_get_class && fn_class_get_name) {
         void *domain = fn_domain_get();
         size_t aCount = 0;
-        void **assemblies = domain ? fn_domain_get_assemblies(domain, &aCount) : NULL;
+        void **assemblies = (domain && IpkIsSafeObjPtr(domain)) ? fn_domain_get_assemblies(domain, &aCount) : NULL;
         g_scannedAssemblies = aCount;
 
-        for (size_t a = 0; a < aCount; a++) {
+        for (size_t a = 0; a < aCount && assemblies; a++) {
             void *img = fn_assembly_get_image(assemblies[a]);
-            if (!img) continue;
+            if (!IpkIsSafeObjPtr(img)) continue;
 
             size_t cCount = fn_image_get_class_count(img);
-            size_t limit = MIN(cCount, (size_t)4500);
+            size_t limit = MIN(cCount, (size_t)4000);
             for (size_t i = 0; i < limit; i++) {
                 void *klass = fn_image_get_class(img, i);
-                if (!klass) continue;
+                if (!IpkIsSafeObjPtr(klass)) continue;
                 const char *cname = fn_class_get_name(klass);
-                if (!cname) continue;
+                if (!cname || !IpkIsReadableAddr(cname, 4)) continue;
                 g_scannedClasses++;
 
                 if (IpkIsCombatActorClass(cname)) {
                     void *sysT = IpkClassToSystemType(klass);
                     NSString *ns = [NSString stringWithUTF8String:cname];
-                    if (sysT) IpkAddActorType(sysT, ns);
-                    if (g_sampledCombatClasses.count < 8 && ![g_sampledCombatClasses containsObject:ns]) {
+                    if (sysT && IpkIsSafeObjPtr(sysT)) IpkAddActorType(sysT, ns);
+                    if (g_sampledCombatClasses.count < 6 && ![g_sampledCombatClasses containsObject:ns]) {
                         [g_sampledCombatClasses addObject:ns];
                     }
-                }
-
-                if (IpkIsCombatWeaponClass(cname)) {
-                    void *sysT = IpkClassToSystemType(klass);
-                    NSString *ns = [NSString stringWithUTF8String:cname];
-                    if (sysT) IpkAddWeaponType(sysT, ns);
                 }
             }
         }
@@ -233,27 +208,22 @@ static void IpkInitIl2Cpp(void) {
 }
 
 // ============================================================================
-// 2. DỮ LIỆU 5 CHỨC NĂNG ĐỘNG (METHOD PTR + FIELD PATCH) & RVA LOG
+// 2. DỮ LIỆU 5 CHỨC NĂNG AN TOÀN (CHỈ DÒ METHOD PTR, KHÔNG GHI ĐÈ FIELD NGUY HIỂM)
 // ============================================================================
 typedef struct {
     const char *title;
     const char *methodHints[4];
-    const char *fieldHints[4];
-    float modFloatVal;
-    BOOL isBoolField;
     BOOL enabled;
     uintptr_t liveMethodPtr;
-    size_t foundOffset;
-    int patchedInstances;
     char status[24];
 } IpkModItem;
 
 static IpkModItem g_modItems[5] = {
-    { "No Recoil",   { "DisableRecoil", "SetRecoil", "ApplyRecoil", NULL },   { "recoil", "kick", "shake", NULL },             0.0f,  NO,  NO, 0, 0, 0, "OFF" },
-    { "Fast Reload", { "Reload", "OnReload", "FinishReload", NULL },          { "reload", "reloadTime", "reloadSpeed", NULL }, 0.1f,  NO,  NO, 0, 0, 0, "OFF" },
-    { "Fire Rate",   { "Fire", "CanFire", "UpdateFireRate", NULL },           { "fireRate", "fireInterval", "cooldown", "rate" }, 0.03f, NO, NO, 0, 0, 0, "OFF" },
-    { "Aim Assist",  { "UpdateAim", "AimAssist", "FindTarget", NULL },        { "aim", "autoAim", "target", "lock" },          1.0f,  YES, NO, 0, 0, 0, "OFF" },
-    { "No Spread",   { "GetSpread", "CalculateSpread", "ResetSpread", NULL }, { "spread", "accuracy", "dispersion", NULL },    0.0f,  NO,  NO, 0, 0, 0, "OFF" }
+    { "No Recoil",   { "DisableRecoil", "SetRecoil", "ApplyRecoil", NULL },   NO, 0, "OFF" },
+    { "Fast Reload", { "Reload", "OnReload", "FinishReload", NULL },          NO, 0, "OFF" },
+    { "Fire Rate",   { "Fire", "CanFire", "UpdateFireRate", NULL },           NO, 0, "OFF" },
+    { "Aim Assist",  { "UpdateAim", "AimAssist", "FindTarget", NULL },        NO, 0, "OFF" },
+    { "No Spread",   { "GetSpread", "CalculateSpread", "ResetSpread", NULL }, NO, 0, "OFF" }
 };
 
 static uintptr_t g_base = 0;
@@ -298,7 +268,7 @@ static uintptr_t IpkDetectBase(void) {
     return (uintptr_t)_dyld_get_image_header(0);
 }
 
-static void IpkApplyModsAndDynamicScanTick(void) {
+static void IpkSafeResolveSelectedMods(void) {
     BOOL anyOn = NO;
     for (int i = 0; i < 5; i++) {
         if (g_modItems[i].enabled) { anyOn = YES; break; }
@@ -307,96 +277,36 @@ static void IpkApplyModsAndDynamicScanTick(void) {
 
     IpkInitIl2Cpp();
     if (!fn_domain_get || !fn_domain_get_assemblies || !fn_assembly_get_image ||
-        !fn_image_get_class_count || !fn_image_get_class || !fn_class_get_name) {
+        !fn_image_get_class_count || !fn_image_get_class || !fn_class_get_name || !fn_class_get_method) {
         return;
-    }
-
-    for (int m = 0; m < 5; m++) {
-        g_modItems[m].patchedInstances = 0;
     }
 
     void *domain = fn_domain_get();
     size_t aCount = 0;
-    void **assemblies = domain ? fn_domain_get_assemblies(domain, &aCount) : NULL;
-    if (assemblies && aCount > 0) {
-        for (size_t a = 0; a < aCount; a++) {
-            void *img = fn_assembly_get_image(assemblies[a]);
-            if (!img) continue;
-            size_t cCount = fn_image_get_class_count(img);
-            size_t limit = MIN(cCount, (size_t)4000);
+    void **assemblies = IpkIsSafeObjPtr(domain) ? fn_domain_get_assemblies(domain, &aCount) : NULL;
 
-            for (size_t i = 0; i < limit; i++) {
-                void *klass = fn_image_get_class(img, i);
-                if (!klass) continue;
-                const char *cname = fn_class_get_name(klass);
-                if (!cname || IpkIsExcludedUiOrSettingClass(cname)) continue;
+    for (size_t a = 0; a < aCount && assemblies; a++) {
+        void *img = fn_assembly_get_image(assemblies[a]);
+        if (!IpkIsSafeObjPtr(img)) continue;
+        size_t cCount = fn_image_get_class_count(img);
+        size_t limit = MIN(cCount, (size_t)3500);
 
-                for (int m = 0; m < 5; m++) {
-                    IpkModItem *mod = &g_modItems[m];
-                    if (!mod->enabled) continue;
+        for (size_t i = 0; i < limit; i++) {
+            void *klass = fn_image_get_class(img, i);
+            if (!IpkIsSafeObjPtr(klass)) continue;
+            const char *cname = fn_class_get_name(klass);
+            if (!cname || !IpkIsReadableAddr(cname, 4) || IpkIsExcludedClass(cname)) continue;
 
-                    if (mod->liveMethodPtr == 0) {
-                        for (int mh = 0; mh < 4; mh++) {
-                            if (!mod->methodHints[mh]) continue;
-                            uintptr_t ptr = IpkResolveClassMethodPtr(klass, mod->methodHints[mh]);
-                            if (ptr != 0) {
-                                mod->liveMethodPtr = ptr;
-                                break;
-                            }
-                        }
+            for (int m = 0; m < 5; m++) {
+                IpkModItem *mod = &g_modItems[m];
+                if (!mod->enabled || mod->liveMethodPtr != 0) continue;
+                for (int mh = 0; mh < 4; mh++) {
+                    if (!mod->methodHints[mh]) continue;
+                    uintptr_t ptr = IpkResolveClassMethodPtr(klass, mod->methodHints[mh]);
+                    if (ptr != 0) {
+                        mod->liveMethodPtr = ptr;
+                        break;
                     }
-
-                    if (mod->foundOffset == 0 && fn_class_get_fields && fn_field_get_name && fn_field_get_offset) {
-                        void *iter = NULL;
-                        void *field = NULL;
-                        while ((field = fn_class_get_fields(klass, &iter)) != NULL) {
-                            const char *fname = fn_field_get_name(field);
-                            if (!fname) continue;
-                            for (int fh = 0; fh < 4; fh++) {
-                                if (mod->fieldHints[fh] && strcasestr(fname, mod->fieldHints[fh])) {
-                                    size_t off = fn_field_get_offset(field);
-                                    if (off >= 0x10 && off <= 0x2000) {
-                                        mod->foundOffset = off;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (mod->foundOffset != 0) break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (icall_FindObjectsOfType) {
-        int totalTypes = g_weaponTypeCount + g_actorTypeCount;
-        for (int t = 0; t < totalTypes; t++) {
-            void *sysType = (t < g_weaponTypeCount) ? g_weaponSysTypes[t] : g_actorSysTypes[t - g_weaponTypeCount];
-            if (!sysType) continue;
-
-            void *arrObj = icall_FindObjectsOfType(sysType);
-            if (!IpkIsValidPtr(arrObj)) continue;
-
-            uint64_t len = *(uint64_t *)((uintptr_t)arrObj + 0x18);
-            if (len == 0 || len > 128) continue;
-            void **items = (void **)((uintptr_t)arrObj + 0x20);
-
-            for (uint64_t i = 0; i < len; i++) {
-                void *inst = items[i];
-                if (!IpkIsValidPtr(inst)) continue;
-
-                for (int m = 0; m < 5; m++) {
-                    IpkModItem *mod = &g_modItems[m];
-                    if (!mod->enabled || mod->foundOffset == 0) continue;
-
-                    uintptr_t fieldAddr = (uintptr_t)inst + mod->foundOffset;
-                    if (mod->isBoolField) {
-                        *(uint8_t *)fieldAddr = 1;
-                    } else {
-                        *(float *)fieldAddr = mod->modFloatVal;
-                    }
-                    mod->patchedInstances++;
                 }
             }
         }
@@ -406,12 +316,10 @@ static void IpkApplyModsAndDynamicScanTick(void) {
         IpkModItem *mod = &g_modItems[m];
         if (!mod->enabled) {
             snprintf(mod->status, sizeof(mod->status), "OFF");
-        } else if (mod->patchedInstances > 0) {
-            snprintf(mod->status, sizeof(mod->status), "OK (%d)", mod->patchedInstances);
-        } else if (mod->liveMethodPtr != 0 || mod->foundOffset != 0) {
-            snprintf(mod->status, sizeof(mod->status), "PTR_OK");
+        } else if (mod->liveMethodPtr != 0) {
+            snprintf(mod->status, sizeof(mod->status), "PTR_READY");
         } else {
-            snprintf(mod->status, sizeof(mod->status), "NO_OBJ/FLD");
+            snprintf(mod->status, sizeof(mod->status), "NO_JB_PATCH");
         }
     }
 }
@@ -432,8 +340,8 @@ static void IpkRebuildRvaLog(void) {
     int activeCount = 0;
     for (int i = 0; i < 5; i++) {
         IpkModItem *mod = &g_modItems[i];
-        if (mod->enabled && (mod->patchedInstances > 0 || mod->liveMethodPtr != 0)) activeCount++;
-        uint64_t rel = (mod->liveMethodPtr > g_base) ? (uint64_t)(mod->liveMethodPtr - g_base) : (uint64_t)mod->foundOffset;
+        if (mod->enabled) activeCount++;
+        uint64_t rel = (mod->liveMethodPtr > g_base) ? (uint64_t)(mod->liveMethodPtr - g_base) : 0;
         [sb appendFormat:@"• %s [0x%llx]: %s\n", mod->title, (unsigned long long)rel, mod->status];
     }
 
@@ -445,7 +353,7 @@ static void IpkRebuildRvaLog(void) {
 }
 
 // ============================================================================
-// 3. CẬP NHẬT ESP THEO NHÂN VẬT THẬT & KIỂM TRA MỤC TIÊU TRONG VÒNG TRÒN AIM
+// 3. CẬP NHẬT ESP AN TOÀN & VÒNG TRÒN AIM ĐỔI MÀU
 // ============================================================================
 static void IpkUpdateLiveEspAndAimState(CGSize viewSize) {
     [IpkLiveEspBoxes() removeAllObjects];
@@ -464,11 +372,11 @@ static void IpkUpdateLiveEspAndAimState(CGSize viewSize) {
     }
 
     void *mainCam = icall_Camera_get_main();
-    if (!IpkIsValidPtr(mainCam)) return;
+    if (!IpkIsSafeObjPtr(mainCam)) return;
 
     void *camTrans = icall_Component_get_transform(mainCam);
     IpkVec3 camPos = {0, 0, 0};
-    if (IpkIsValidPtr(camTrans)) icall_Transform_get_position(camTrans, &camPos);
+    if (IpkIsSafeObjPtr(camTrans)) icall_Transform_get_position(camTrans, &camPos);
 
     int unityW = icall_Screen_get_width ? icall_Screen_get_width() : 0;
     int unityH = icall_Screen_get_height ? icall_Screen_get_height() : 0;
@@ -481,26 +389,29 @@ static void IpkUpdateLiveEspAndAimState(CGSize viewSize) {
 
     for (int t = 0; t < g_actorTypeCount; t++) {
         void *sysType = g_actorSysTypes[t];
-        if (!sysType) continue;
+        if (!IpkIsSafeObjPtr(sysType)) continue;
 
         void *arrObj = icall_FindObjectsOfType(sysType);
-        if (!IpkIsValidPtr(arrObj)) continue;
+        if (!IpkIsSafeObjPtr(arrObj) || !IpkIsReadableAddr(arrObj, 0x28)) continue;
 
         uint64_t len = *(uint64_t *)((uintptr_t)arrObj + 0x18);
-        if (len == 0 || len > 64) continue;
+        if (len == 0 || len > 48) continue;
+        if (!IpkIsReadableAddr((void *)((uintptr_t)arrObj + 0x20), (size_t)(len * sizeof(void *)))) continue;
 
         g_activeActorSource = g_actorClassNames[t] ?: @"Actor";
         void **items = (void **)((uintptr_t)arrObj + 0x20);
 
         for (uint64_t i = 0; i < len; i++) {
             void *comp = items[i];
-            if (!IpkIsValidPtr(comp)) continue;
+            if (!IpkIsSafeObjPtr(comp)) continue;
 
             void *trans = icall_Component_get_transform(comp);
-            if (!IpkIsValidPtr(trans)) continue;
+            if (!IpkIsSafeObjPtr(trans)) continue;
 
             IpkVec3 footPos = {0, 0, 0};
             icall_Transform_get_position(trans, &footPos);
+
+            if (!isfinite(footPos.x) || !isfinite(footPos.y) || !isfinite(footPos.z)) continue;
 
             float dx = footPos.x - camPos.x;
             float dy = footPos.y - camPos.y;
@@ -528,7 +439,7 @@ static void IpkUpdateLiveEspAndAimState(CGSize viewSize) {
             CGFloat boxW = MAX(12.0, boxH * 0.50);
             CGFloat cx = (fx + hx) * 0.5;
             CGFloat topY = fy - boxH;
-            CGFloat aimPtY = topY + boxH * 0.25; // Vùng đầu/thân trên để aim
+            CGFloat aimPtY = topY + boxH * 0.25;
 
             if (cx < -40.0 || cx > screenW + 40.0 || topY < -40.0 || topY > screenH + 40.0) continue;
 
@@ -650,7 +561,6 @@ static UIImage *IpkHomeHouseIcon(void) {
     CGPoint center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
 
     if (g_aimCircleEnabled) {
-        // Đổi màu khi aim: Xanh ngọc khi đang dò, Đỏ cam khi có mục tiêu trong vòng tròn aim
         UIColor *ringColor = g_isAimLocked
             ? [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.96]
             : [UIColor colorWithRed:0.20 green:0.96 blue:0.54 alpha:0.90];
@@ -725,6 +635,7 @@ static UIImage *IpkHomeHouseIcon(void) {
 @property (nonatomic, strong) IpkPassWindow *win;
 @property (nonatomic, strong) IpkLiveOverlayView *overlayView;
 @property (nonatomic, strong) CADisplayLink *frameLink;
+@property (nonatomic, assign) CFTimeInterval lastScanTime;
 
 @property (nonatomic, strong) UIButton *fabBtn;
 @property (nonatomic, strong) UIView *panel;
@@ -869,7 +780,6 @@ static UIImage *IpkHomeHouseIcon(void) {
     self.modMiddleCard.frame = CGRectMake(contentX, bodyY, midW, bodyH);
     self.modRightCard.frame = CGRectMake(contentX + midW + 8.0, bodyY, rightW, bodyH);
 
-    // 5 chức năng + 1 ESP + 1 Aim theo vòng tròn = 7 dòng gọn gàng trong cột giữa
     CGFloat rowH = 24.0;
     for (int i = 0; i < 5 && i < (int)self.switchLabels.count; i++) {
         CGFloat ry = 6.0 + i * rowH;
@@ -1045,7 +955,6 @@ static UIImage *IpkHomeHouseIcon(void) {
         [self.featureSwitches addObject:sw];
     }
 
-    // Công tắc ESP nằm trong cột giữa
     self.espMiddleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.espMiddleLbl.text = @"ESP";
     self.espMiddleLbl.textColor = [UIColor colorWithRed:0.45 green:0.85 blue:1.0 alpha:1.0];
@@ -1058,7 +967,6 @@ static UIImage *IpkHomeHouseIcon(void) {
     [self.espMiddleSwitch addTarget:self action:@selector(onEspMiddleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
     [self.modMiddleCard addSubview:self.espMiddleSwitch];
 
-    // Công tắc Aim theo vòng tròn + Slider
     self.aimCircleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
     self.aimCircleLbl.text = @"Aim theo vòng tròn";
     self.aimCircleLbl.textColor = [UIColor colorWithRed:0.55 green:0.98 blue:0.72 alpha:1.0];
@@ -1120,9 +1028,16 @@ static UIImage *IpkHomeHouseIcon(void) {
 }
 
 - (void)onDisplayTick {
-    BOOL prevLock = g_isAimLocked;
-    IpkApplyModsAndDynamicScanTick();
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL shouldScanNow = ((now - self.lastScanTime) >= 0.65);
+
+    if (shouldScanNow) {
+        self.lastScanTime = now;
+        IpkSafeResolveSelectedMods();
+    }
+
     if (g_espEnabled || g_aimCircleEnabled) {
+        BOOL prevLock = g_isAimLocked;
         IpkUpdateLiveEspAndAimState([self gameBounds].size);
         [self refreshOverlayVisibility];
         if (prevLock != g_isAimLocked && !self.panel.hidden) {
@@ -1139,7 +1054,7 @@ static UIImage *IpkHomeHouseIcon(void) {
         if (!sender.isOn) {
             snprintf(g_modItems[idx].status, sizeof(g_modItems[idx].status), "OFF");
         }
-        IpkApplyModsAndDynamicScanTick();
+        IpkSafeResolveSelectedMods();
         IpkRebuildRvaLog();
         self.rvaLogView.text = g_rvaLogText;
     }
