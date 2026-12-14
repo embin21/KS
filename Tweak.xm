@@ -3,7 +3,6 @@
 #import <QuartzCore/QuartzCore.h>
 #import <mach-o/dyld.h>
 #import <mach/mach.h>
-#import <mach/mach_vm.h>
 #import <mach/vm_region.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
@@ -243,13 +242,13 @@ static BOOL IpkScanPtrSane(const void *p) {
 
 static BOOL IpkScanAddrReadable(const void *addr, size_t len) {
     if (!addr || len == 0) return NO;
-    mach_vm_address_t qAddr = (mach_vm_address_t)(uintptr_t)addr;
-    mach_vm_size_t qSize = 0;
+    vm_address_t qAddr = (vm_address_t)(uintptr_t)addr;
+    vm_size_t qSize = 0;
     mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
     vm_region_basic_info_data_64_t info;
     mach_port_t objName = MACH_PORT_NULL;
-    kern_return_t kr = mach_vm_region(mach_task_self(), &qAddr, &qSize, VM_REGION_BASIC_INFO_64,
-                                      (vm_region_info_t)&info, &count, &objName);
+    kern_return_t kr = vm_region_64(mach_task_self(), &qAddr, &qSize, VM_REGION_BASIC_INFO_64,
+                                    (vm_region_info_t)&info, &count, &objName);
     if (kr != KERN_SUCCESS) return NO;
     uintptr_t s = (uintptr_t)addr;
     uintptr_t e = s + len;
@@ -352,8 +351,7 @@ static void IpkExecuteReadOnlyScan(void) {
             g_scanClsTotal++;
 
             if (IpkScanMatchClass(cname) && g_scanEntries.count < 24) {
-                const char *ns = (fn_class_get_namespace && IpkScanPtrSane(fn_class_get_namespace))
-                    ? fn_class_get_namespace(klass) : "";
+           const char *ns = fn_class_get_namespace ? fn_class_get_namespace(klass) : "";
                 if (ns && IpkScanAddrReadable(ns, 1) && ns[0] != '\0') {
                     [g_scanEntries addObject:[NSString stringWithFormat:@"Cls %s.%s", ns, cname]];
                 } else {
