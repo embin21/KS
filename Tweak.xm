@@ -12,7 +12,7 @@
 #import <dlfcn.h>
 
 // ============================================================================
-// 1. IL2CPP RUNTIME API (HOẠT ĐỘNG TRỰC TIẾP TRÊN MÁY SIDELOAD KHÔNG JAILBREAK)
+// 1. IL2CPP RUNTIME API + QUÉT ĐỘNG CLASS & NAMESPACE
 // ============================================================================
 typedef struct { float x, y, z; } IpkVec3;
 
@@ -62,6 +62,10 @@ static Screen_get_dim_t icall_Screen_get_width = NULL;
 static Screen_get_dim_t icall_Screen_get_height = NULL;
 
 static BOOL g_il2cppInited = NO;
+static BOOL g_il2cppSymbolsFound = NO;
+static size_t g_scannedAssemblies = 0;
+static size_t g_scannedClasses = 0;
+
 static void *g_actorSysTypes[6] = { NULL };
 static NSString *g_actorClassNames[6] = { nil };
 static int g_actorTypeCount = 0;
@@ -74,8 +78,54 @@ static BOOL IpkIsValidPtr(const void *p) {
     return (v > 0x100000000ULL && v < 0x3000000000ULL && (v % 4 == 0));
 }
 
+static void *IpkClassToSystemType(void *klass) {
+    if (!klass || !fn_class_get_type || !fn_type_get_object) return NULL;
+    void *t = fn_class_get_type(klass);
+    return t ? fn_type_get_object(t) : NULL;
+}
+
+static void IpkAddActorTypeIfUnique(void *sysT, NSString *nameStr) {
+    if (!sysT || !nameStr || g_actorTypeCount >= 6) return;
+    for (int i = 0; i < g_actorTypeCount; i++) {
+        if (g_actorSysTypes[i] == sysT) return;
+    }
+    g_actorSysTypes[g_actorTypeCount] = sysT;
+    g_actorClassNames[g_actorTypeCount] = nameStr;
+    g_actorTypeCount++;
+}
+
+static BOOL IpkNameMatchesActorKeyword(const char *cname) {
+    if (!cname || cname[0] == '\0') return NO;
+    if (strcasestr(cname, "UI") || strcasestr(cname, "Lobby") || strcasestr(cname, "Menu") ||
+        strcasestr(cname, "Canvas") || strcasestr(cname, "HUD") || strcasestr(cname, "Camera") ||
+        strcasestr(cname, "Ad") || strcasestr(cname, "Pool")) {
+        return NO;
+    }
+    return (strcasestr(cname, "player") != NULL ||
+            strcasestr(cname, "character") != NULL ||
+            strcasestr(cname, "enemy") != NULL ||
+            strcasestr(cname, "shooter") != NULL ||
+            strcasestr(cname, "bot") != NULL ||
+            strcasestr(cname, "health") != NULL ||
+            strcasestr(cname, "pawn") != NULL);
+}
+
+static BOOL IpkNameMatchesGunKeyword(const char *cname) {
+    if (!cname || cname[0] == '\0') return NO;
+    if (strcasestr(cname, "UI") || strcasestr(cname, "Icon") || strcasestr(cname, "Shop") ||
+        strcasestr(cname, "Button") || strcasestr(cname, "List")) {
+        return NO;
+    }
+    return (strcasestr(cname, "gun") != NULL ||
+            strcasestr(cname, "weapon") != NULL ||
+            strcasestr(cname, "fire") != NULL ||
+            strcasestr(cname, "recoil") != NULL ||
+            strcasestr(cname, "shoot") != NULL);
+}
+
 static void IpkInitIl2Cpp(void) {
     if (g_il2cppInited) return;
+
     fn_domain_get = (il2cpp_domain_get_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
     fn_domain_get_assemblies = (il2cpp_domain_get_assemblies_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
     fn_assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
@@ -91,21 +141,25 @@ static void IpkInitIl2Cpp(void) {
     fn_class_get_type = (il2cpp_class_get_type_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
     fn_resolve_icall = (il2cpp_resolve_icall_t)dlsym(RTLD_DEFAULT, "il2cpp_resolve_icall");
 
-    if (!fn_domain_get || !fn_resolve_icall) return;
+    g_il2cppSymbolsFound = (fn_domain_get != NULL && fn_resolve_icall != NULL);
 
-    icall_Camera_get_main = (Camera_get_main_t)fn_resolve_icall("UnityEngine.Camera::get_main()");
-    icall_WorldToScreen = (Camera_WorldToScreenPoint_Injected_t)fn_resolve_icall("UnityEngine.Camera::WorldToScreenPoint_Injected(UnityEngine.Vector3&,UnityEngine.Camera/MonoOrStereoscopicEye,UnityEngine.Vector3&)");
-    icall_Component_get_transform = (Component_get_transform_t)fn_resolve_icall("UnityEngine.Component::get_transform()");
-    icall_Transform_get_position = (Transform_get_position_Injected_t)fn_resolve_icall("UnityEngine.Transform::get_position_Injected(UnityEngine.Vector3&)");
-    icall_FindObjectsOfType = (Object_FindObjectsOfType_t)fn_resolve_icall("UnityEngine.Object::FindObjectsOfType(System.Type)");
-    icall_Screen_get_width = (Screen_get_dim_t)fn_resolve_icall("UnityEngine.Screen::get_width()");
-    icall_Screen_get_height = (Screen_get_dim_t)fn_resolve_icall("UnityEngine.Screen::get_height()");
+    if (fn_resolve_icall) {
+        icall_Camera_get_main = (Camera_get_main_t)fn_resolve_icall("UnityEngine.Camera::get_main()");
+        icall_WorldToScreen = (Camera_WorldToScreenPoint_Injected_t)fn_resolve_icall("UnityEngine.Camera::WorldToScreenPoint_Injected(UnityEngine.Vector3&,UnityEngine.Camera/MonoOrStereoscopicEye,UnityEngine.Vector3&)");
+        icall_Component_get_transform = (Component_get_transform_t)fn_resolve_icall("UnityEngine.Component::get_transform()");
+        icall_Transform_get_position = (Transform_get_position_Injected_t)fn_resolve_icall("UnityEngine.Transform::get_position_Injected(UnityEngine.Vector3&)");
+        icall_FindObjectsOfType = (Object_FindObjectsOfType_t)fn_resolve_icall("UnityEngine.Object::FindObjectsOfType(System.Type)");
+        icall_Screen_get_width = (Screen_get_dim_t)fn_resolve_icall("UnityEngine.Screen::get_width()");
+        icall_Screen_get_height = (Screen_get_dim_t)fn_resolve_icall("UnityEngine.Screen::get_height()");
+    }
 
-    if (fn_domain_get_assemblies && fn_assembly_get_image && fn_class_from_name && fn_class_get_type && fn_type_get_object) {
+    if (fn_domain_get && fn_domain_get_assemblies && fn_assembly_get_image) {
         void *domain = fn_domain_get();
         size_t aCount = 0;
         void **assemblies = domain ? fn_domain_get_assemblies(domain, &aCount) : NULL;
+        g_scannedAssemblies = aCount;
 
+        const char *nsList[] = { "", "Assembly-CSharp", "MFPS", "Game", "Player", "Weapons" };
         const char *actorCandidates[] = {
             "bl_PlayerNetwork", "bl_AIShooter", "bl_PlayerHealthManager",
             "PlayerController", "BotController", "CharacterController"
@@ -114,45 +168,67 @@ static void IpkInitIl2Cpp(void) {
             "bl_Gun", "WeaponController", "GunController", "PlayerWeapon"
         };
 
-        g_actorTypeCount = 0;
         for (size_t a = 0; a < aCount; a++) {
             void *img = fn_assembly_get_image(assemblies[a]);
             if (!img) continue;
 
-            for (int c = 0; c < 6 && g_actorTypeCount < 6; c++) {
-                void *klass = fn_class_from_name(img, "", actorCandidates[c]);
-                if (klass) {
-                    void *t = fn_class_get_type(klass);
-                    void *sysT = t ? fn_type_get_object(t) : NULL;
-                    if (sysT) {
-                        g_actorSysTypes[g_actorTypeCount] = sysT;
-                        g_actorClassNames[g_actorTypeCount] = [NSString stringWithUTF8String:actorCandidates[c]];
-                        g_actorTypeCount++;
+            if (fn_class_from_name) {
+                for (int n = 0; n < 6; n++) {
+                    for (int c = 0; c < 6; c++) {
+                        void *klass = fn_class_from_name(img, nsList[n], actorCandidates[c]);
+                        if (klass) {
+                            void *sysT = IpkClassToSystemType(klass);
+                            if (sysT) IpkAddActorTypeIfUnique(sysT, [NSString stringWithUTF8String:actorCandidates[c]]);
+                        }
+                    }
+                    if (!g_gunSysType) {
+                        for (int g = 0; g < 4; g++) {
+                            void *gKlass = fn_class_from_name(img, nsList[n], gunCandidates[g]);
+                            if (gKlass) {
+                                void *sysT = IpkClassToSystemType(gKlass);
+                                if (sysT) {
+                                    g_gunSysType = sysT;
+                                    g_gunClassName = [NSString stringWithUTF8String:gunCandidates[g]];
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            if (!g_gunSysType) {
-                for (int g = 0; g < 4; g++) {
-                    void *gKlass = fn_class_from_name(img, "", gunCandidates[g]);
-                    if (gKlass) {
-                        void *t = fn_class_get_type(gKlass);
-                        void *sysT = t ? fn_type_get_object(t) : NULL;
+            // Quét động nếu danh sách cứng chưa đủ
+            if (fn_image_get_class_count && fn_image_get_class && fn_class_get_name) {
+                size_t cCount = fn_image_get_class_count(img);
+                size_t limit = MIN(cCount, (size_t)4000);
+                for (size_t i = 0; i < limit; i++) {
+                    void *klass = fn_image_get_class(img, i);
+                    if (!klass) continue;
+                    const char *cname = fn_class_get_name(klass);
+                    if (!cname) continue;
+                    g_scannedClasses++;
+
+                    if (g_actorTypeCount < 6 && IpkNameMatchesActorKeyword(cname)) {
+                        void *sysT = IpkClassToSystemType(klass);
+                        if (sysT) IpkAddActorTypeIfUnique(sysT, [NSString stringWithUTF8String:cname]);
+                    }
+                    if (!g_gunSysType && IpkNameMatchesGunKeyword(cname)) {
+                        void *sysT = IpkClassToSystemType(klass);
                         if (sysT) {
                             g_gunSysType = sysT;
-                            g_gunClassName = [NSString stringWithUTF8String:gunCandidates[g]];
-                            break;
+                            g_gunClassName = [NSString stringWithUTF8String:cname];
                         }
                     }
                 }
             }
         }
     }
+
     g_il2cppInited = YES;
 }
 
 // ============================================================================
-// 2. DỮ LIỆU 5 CHỨC NĂNG HEAP MOD (KHÔNG CẦN JAILBREAK) & LOG TRẠNG THÁI
+// 2. DỮ LIỆU 5 CHỨC NĂNG HEAP MOD & LOG TRẠNG THÁI
 // ============================================================================
 typedef struct {
     const char *title;
@@ -222,10 +298,24 @@ static void IpkApplyHeapModsTick(void) {
     if (!anyOn) return;
 
     IpkInitIl2Cpp();
-    if (!icall_FindObjectsOfType || !fn_class_get_fields || !fn_field_get_name || !fn_field_get_offset) return;
+    if (!icall_FindObjectsOfType || !fn_class_get_fields || !fn_field_get_name || !fn_field_get_offset) {
+        for (int m = 0; m < 5; m++) {
+            if (g_heapMods[m].enabled) {
+                snprintf(g_heapMods[m].status, sizeof(g_heapMods[m].status), "NO_IL2CPP_SYM");
+            }
+        }
+        return;
+    }
 
     void *targetType = g_gunSysType ? g_gunSysType : (g_actorTypeCount > 0 ? g_actorSysTypes[0] : NULL);
-    if (!targetType) return;
+    if (!targetType) {
+        for (int m = 0; m < 5; m++) {
+            if (g_heapMods[m].enabled) {
+                snprintf(g_heapMods[m].status, sizeof(g_heapMods[m].status), "NO_TARGET_CLS");
+            }
+        }
+        return;
+    }
 
     void *arrObj = icall_FindObjectsOfType(targetType);
     if (!IpkIsValidPtr(arrObj)) return;
@@ -276,7 +366,7 @@ static void IpkApplyHeapModsTick(void) {
         } else if (hm->patchedInstances > 0) {
             snprintf(hm->status, sizeof(hm->status), "OK (%d obj)", hm->patchedInstances);
         } else {
-            snprintf(hm->status, sizeof(hm->status), "WAIT MATCH");
+            snprintf(hm->status, sizeof(hm->status), "NO_FIELD");
         }
     }
 }
@@ -284,8 +374,14 @@ static void IpkApplyHeapModsTick(void) {
 static void IpkRebuildRvaLog(void) {
     NSMutableString *sb = [NSMutableString string];
     [sb appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n", g_baseModName, g_baseIdx, (unsigned long)g_base];
-    [sb appendFormat:@"Mode: IL2CPP Heap (NoJB) | Gun=%@\n", g_gunClassName];
-    [sb appendFormat:@"ESP Source: %@ (%d found)\n", g_activeActorSource, g_lastLiveActorCount];
+    [sb appendFormat:@"IL2CPP_Sym=%@ | Assm:%zu Cls:%zu\n",
+     g_il2cppSymbolsFound ? @"OK" : @"STRIPPED",
+     g_scannedAssemblies,
+     g_scannedClasses];
+    [sb appendFormat:@"Gun=%@ | ESP=%@ (%d)\n",
+     g_gunClassName,
+     g_activeActorSource,
+     g_lastLiveActorCount];
     [sb appendString:@"------------------------------------\n"];
 
     int activeCount = 0;
