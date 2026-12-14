@@ -2,7 +2,7 @@
 {
     Filter = {
         Bundles = (
-            "com.OXSGames.ArenaBlast"
+            "gg.oneupgames.ggclient"
         );
     };
 }
