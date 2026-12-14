@@ -3,460 +3,449 @@
 #import <QuartzCore/QuartzCore.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
-#import <mach-o/nlist.h>
 #import <mach/mach.h>
 #import <string.h>
 #import <stdint.h>
 #import <stdbool.h>
-#import <ctype.h>
 #import <sys/utsname.h>
 #import <objc/runtime.h>
-#import <objc/message.h>
 #import <dlfcn.h>
 
-#if defined(__has_include)
-#if __has_include(<substrate.h>)
-#import <substrate.h>
-#endif
-#endif
-
-#ifndef MSHookFunction
-#ifdef __cplusplus
-extern "C" {
-#endif
-__attribute__((unused))
-static inline void IpkMod_MSHookFunctionFallback(void *symbol, void *replace, void **result) {
-    typedef void (*MSHookFuncType)(void *, void *, void **);
+typedef void (*MSHookFuncType)(void *, void *, void **);
+static MSHookFuncType IpkGetMSHookFunction(void) {
     static MSHookFuncType fn = NULL;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         fn = (MSHookFuncType)dlsym(RTLD_DEFAULT, "MSHookFunction");
-    });
-    if (fn) {
-        fn(symbol, replace, result);
-    }
-}
-#define MSHookFunction(symbol, replace, result) IpkMod_MSHookFunctionFallback((void *)(symbol), (void *)(replace), (void **)(result))
-#ifdef __cplusplus
-}
-#endif
-#endif
-
-// ============================================================================
-// 1. CẤU HÌNH 5 CHỨC NĂNG HOOK, ESP & VÒNG TRÒN SLIDER
-// ============================================================================
-typedef struct {
-    const char *key;
-    const char *buttonTitle;
-    const char *symbolHint;
-    uint64_t defaultRva;
-    BOOL enabled;
-    BOOL hookedOk;
-    uintptr_t resolvedAddr;
-    char statusText[32];
-} IpkHookSlot;
-
-static IpkHookSlot g_hookSlots[5] = {
-    { "recoil",   "No Recoil",   "disableRecoil",      0x698680ULL, NO, NO, 0, "CHƯA HOOK" },
-    { "reload",   "Fast Reload", "OnReload",           0x69b600ULL, NO, NO, 0, "CHƯA HOOK" },
-    { "firerate", "Fire Rate",   "fireRate",           0x6bba60ULL, NO, NO, 0, "CHƯA HOOK" },
-    { "aim",      "Aim Assist",  "autoAimWhenFire",    0x698470ULL, NO, NO, 0, "CHƯA HOOK" },
-    { "spread",   "No Spread",   "onFireSpreadAngle",  0x6d3230ULL, NO, NO, 0, "CHƯA HOOK" }
-};
-
-static uintptr_t g_base = 0;
-static uint64_t g_textSize = 0;
-static int32_t g_baseImageIndex = -1;
-static NSString *g_baseNameStr = @"UnityFramework";
-
-static BOOL g_espPlayerEnabled = NO;
-static BOOL g_circleEnabled = NO;
-static CGFloat g_circleRadius = 110.0;
-
-static NSString *g_hookStatusLog = @"Chưa thực hiện hook. Bấm từng nút chức năng hoặc [Hook Tất Cả] để kiểm tra trạng thái hook và địa chỉ thực thi.";
-
-@interface IpkMatchActor : NSObject
-@property (nonatomic, copy) NSString *tagText;
-@property (nonatomic, assign) CGRect boxRect;
-@end
-
-@implementation IpkMatchActor
-@end
-
-static NSMutableArray<IpkMatchActor *> *g_matchActors = nil;
-
-static NSMutableArray<IpkMatchActor *> *IpkMatchActorsList(void) {
-    if (!g_matchActors) {
-        g_matchActors = [NSMutableArray array];
-    }
-    return g_matchActors;
-}
-
-// ============================================================================
-// 2. ICON PNG TĨNH (KHÔNG RGB) & KIỂM TRA VÙNG NHỚ / HOOK 5 NÚT
-// ============================================================================
-__attribute__((unused))
-static UIImage *IpkCyberIconPng(void) {
-    NSString *customPath = [[NSBundle mainBundle] pathForResource:@"mod_icon" ofType:@"png"];
-    if (customPath && [[NSFileManager defaultManager] fileExistsAtPath:customPath]) {
-        UIImage *loaded = [UIImage imageWithContentsOfFile:customPath];
-        if (loaded) {
-            return [loaded imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (!fn) {
+            void *sub = dlopen("/usr/lib/libsubstrate.dylib", RTLD_LAZY);
+            if (!sub) sub = dlopen("@rpath/CydiaSubstrate.framework/CydiaSubstrate", RTLD_LAZY);
+            if (!sub) sub = dlopen("/usr/lib/libellekit.dylib", RTLD_LAZY);
+            if (sub) fn = (MSHookFuncType)dlsym(sub, "MSHookFunction");
         }
-    }
-
-    CGSize size = CGSizeMake(36, 36);
-    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-
-    UIBezierPath *hex = [UIBezierPath bezierPath];
-    [hex moveToPoint:CGPointMake(18, 3)];
-    [hex addLineToPoint:CGPointMake(31, 10.5)];
-    [hex addLineToPoint:CGPointMake(31, 25.5)];
-    [hex addLineToPoint:CGPointMake(18, 33)];
-    [hex addLineToPoint:CGPointMake(5, 25.5)];
-    [hex addLineToPoint:CGPointMake(5, 10.5)];
-    [hex closePath];
-
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.14 green:0.08 blue:0.26 alpha:0.95].CGColor);
-    [hex fill];
-    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:0.68 green:0.38 blue:1.0 alpha:1.0].CGColor);
-    CGContextSetLineWidth(ctx, 1.8);
-    [hex stroke];
-
-    UIBezierPath *blade = [UIBezierPath bezierPath];
-    [blade moveToPoint:CGPointMake(20.5, 7)];
-    [blade addLineToPoint:CGPointMake(10.5, 19.5)];
-    [blade addLineToPoint:CGPointMake(17.5, 19.5)];
-    [blade addLineToPoint:CGPointMake(15.5, 29)];
-    [blade addLineToPoint:CGPointMake(25.5, 16.5)];
-    [blade addLineToPoint:CGPointMake(18.5, 16.5)];
-    [blade closePath];
-
-    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.32 green:0.88 blue:1.0 alpha:1.0].CGColor);
-    [blade fill];
-
-    UIImage *pngDataImg = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return [pngDataImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    });
+    return fn;
 }
 
-__attribute__((unused))
-static uint64_t IpkImageTextSize(uint32_t imageIndex, uint64_t *outTextVmAddr) {
-    const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(imageIndex);
-    if (!header) return 0;
+// ============================================================================
+// 1. CẤU TRÚC TOÁN HỌC 3D & IL2CPP RUNTIME API (CHO ESP DI CHUYỂN THẬT)
+// ============================================================================
+typedef struct { float x, y, z; } IpkVec3;
 
-    const uint8_t *cmdPtr = (const uint8_t *)(header + 1);
-    for (uint32_t i = 0; i < header->ncmds; i++) {
-        const struct load_command *lc = (const struct load_command *)cmdPtr;
-        if (lc->cmd == LC_SEGMENT_64) {
-            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
-            if (strncmp(seg->segname, "__TEXT", 6) == 0) {
-                if (outTextVmAddr) *outTextVmAddr = seg->vmaddr;
-                return seg->vmsize;
+typedef void* (*il2cpp_domain_get_t)(void);
+typedef void** (*il2cpp_domain_get_assemblies_t)(void *domain, size_t *size);
+typedef void* (*il2cpp_assembly_get_image_t)(void *assembly);
+typedef void* (*il2cpp_class_from_name_t)(void *image, const char *namespaze, const char *name);
+typedef void* (*il2cpp_class_get_method_from_name_t)(void *klass, const char *name, int argsCount);
+typedef void* (*il2cpp_object_new_t)(void *klass);
+typedef void* (*il2cpp_type_get_object_t)(void *type);
+typedef void* (*il2cpp_class_get_type_t)(void *klass);
+typedef void* (*il2cpp_resolve_icall_t)(const char *name);
+
+static il2cpp_domain_get_t fn_domain_get = NULL;
+static il2cpp_domain_get_assemblies_t fn_domain_get_assemblies = NULL;
+static il2cpp_assembly_get_image_t fn_assembly_get_image = NULL;
+static il2cpp_class_from_name_t fn_class_from_name = NULL;
+static il2cpp_class_get_method_from_name_t fn_class_get_method = NULL;
+static il2cpp_type_get_object_t fn_type_get_object = NULL;
+static il2cpp_class_get_type_t fn_class_get_type = NULL;
+static il2cpp_resolve_icall_t fn_resolve_icall = NULL;
+
+typedef void* (*Camera_get_main_t)(void);
+typedef void (*Camera_WorldToScreenPoint_Injected_t)(void *cam, IpkVec3 *pos, int eye, IpkVec3 *outScreen);
+typedef void* (*Component_get_transform_t)(void *comp);
+typedef void (*Transform_get_position_Injected_t)(void *trans, IpkVec3 *outPos);
+typedef void* (*Object_FindObjectsOfType_t)(void *sysType);
+
+static Camera_get_main_t icall_Camera_get_main = NULL;
+static Camera_WorldToScreenPoint_Injected_t icall_WorldToScreen = NULL;
+static Component_get_transform_t icall_Component_get_transform = NULL;
+static Transform_get_position_Injected_t icall_Transform_get_position = NULL;
+static Object_FindObjectsOfType_t icall_FindObjectsOfType = NULL;
+
+static void *g_targetPlayerSysType = NULL;
+static NSString *g_detectedPlayerClassName = @"Chưa tìm thấy";
+static BOOL g_il2cppReady = NO;
+
+static void IpkInitIl2CppRuntime(void) {
+    if (g_il2cppReady) return;
+    fn_domain_get = (il2cpp_domain_get_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    fn_domain_get_assemblies = (il2cpp_domain_get_assemblies_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+    fn_assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+    fn_class_from_name = (il2cpp_class_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
+    fn_class_get_method = (il2cpp_class_get_method_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+    fn_type_get_object = (il2cpp_type_get_object_t)dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
+    fn_class_get_type = (il2cpp_class_get_type_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
+    fn_resolve_icall = (il2cpp_resolve_icall_t)dlsym(RTLD_DEFAULT, "il2cpp_resolve_icall");
+
+    if (!fn_domain_get || !fn_resolve_icall) return;
+
+    icall_Camera_get_main = (Camera_get_main_t)fn_resolve_icall("UnityEngine.Camera::get_main()");
+    icall_WorldToScreen = (Camera_WorldToScreenPoint_Injected_t)fn_resolve_icall("UnityEngine.Camera::WorldToScreenPoint_Injected(UnityEngine.Vector3&,UnityEngine.Camera/MonoOrStereoscopicEye,UnityEngine.Vector3&)");
+    icall_Component_get_transform = (Component_get_transform_t)fn_resolve_icall("UnityEngine.Component::get_transform()");
+    icall_Transform_get_position = (Transform_get_position_Injected_t)fn_resolve_icall("UnityEngine.Transform::get_position_Injected(UnityEngine.Vector3&)");
+    icall_FindObjectsOfType = (Object_FindObjectsOfType_t)fn_resolve_icall("UnityEngine.Object::FindObjectsOfType(System.Type)");
+
+    if (fn_domain_get_assemblies && fn_assembly_get_image && fn_class_from_name && fn_class_get_type && fn_type_get_object) {
+        void *domain = fn_domain_get();
+        size_t count = 0;
+        void **assemblies = domain ? fn_domain_get_assemblies(domain, &count) : NULL;
+        const char *candidateClasses[] = {
+            "bl_PlayerNetwork", "bl_PlayerHealthManager", "bl_AIShooter",
+            "PlayerController", "CharacterController", "PlayerHealth",
+            "BotController", "EnemyController", "NetworkPlayer"
+        };
+        for (size_t a = 0; a < count && !g_targetPlayerSysType; a++) {
+            void *img = fn_assembly_get_image(assemblies[a]);
+            if (!img) continue;
+            for (int c = 0; c < 9; c++) {
+                void *klass = fn_class_from_name(img, "", candidateClasses[c]);
+                if (klass) {
+                    void *t = fn_class_get_type(klass);
+                    if (t) {
+                        g_targetPlayerSysType = fn_type_get_object(t);
+                        g_detectedPlayerClassName = [NSString stringWithUTF8String:candidateClasses[c]];
+                        break;
+                    }
+                }
             }
         }
-        cmdPtr += lc->cmdsize;
+    }
+    g_il2cppReady = YES;
+}
+
+static uintptr_t IpkFindMethodPointerByName(const char *className, const char *methodName, int argsCount) {
+    IpkInitIl2CppRuntime();
+    if (!fn_domain_get || !fn_domain_get_assemblies || !fn_assembly_get_image || !fn_class_from_name || !fn_class_get_method) {
+        return 0;
+    }
+    void *domain = fn_domain_get();
+    size_t count = 0;
+    void **assemblies = domain ? fn_domain_get_assemblies(domain, &count) : NULL;
+    for (size_t a = 0; a < count; a++) {
+        void *img = fn_assembly_get_image(assemblies[a]);
+        if (!img) continue;
+        void *klass = fn_class_from_name(img, "", className);
+        if (klass) {
+            void *methodInfo = fn_class_get_method(klass, methodName, argsCount);
+            if (methodInfo) {
+                uintptr_t ptr = *(uintptr_t *)methodInfo;
+                if (ptr > 0x100000000ULL) return ptr;
+            }
+        }
     }
     return 0;
 }
 
-__attribute__((unused))
-static uintptr_t IpkEffectiveBase(uint32_t imageIndex) {
-    const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(imageIndex);
-    intptr_t slide = _dyld_get_image_vmaddr_slide(imageIndex);
-    if (!header) return 0;
-
-    uint64_t textVmAddr = 0;
-    uint64_t tSize = IpkImageTextSize(imageIndex, &textVmAddr);
-    if ((int32_t)imageIndex == g_baseImageIndex) {
-        g_textSize = tSize;
-    }
-    if (textVmAddr != 0) return (uintptr_t)((intptr_t)textVmAddr + slide);
-    return (uintptr_t)header;
-}
-
-__attribute__((unused))
-static uintptr_t IpkDetectGameBase(void) {
-    uint32_t count = _dyld_image_count();
-    int32_t chosenIdx = 0;
-    uint64_t bestSize = 0;
-    int32_t bestIdx = -1;
-    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
-
-    for (uint32_t i = 0; i < count; i++) {
-        const char *name = _dyld_get_image_name(i);
-        if (!name) continue;
-        if (strstr(name, "UnityFramework") || strcasestr(name, "conch")) {
-            chosenIdx = (int32_t)i;
-            break;
-        }
-        if (bundlePath.length > 0 && strncmp(name, [bundlePath UTF8String], strlen([bundlePath UTF8String])) == 0) {
-            uint64_t tSize = IpkImageTextSize(i, NULL);
-            if (tSize > bestSize) {
-                bestSize = tSize;
-                bestIdx = (int32_t)i;
-            }
-        }
-    }
-
-    if (chosenIdx == 0 && bestIdx >= 0) {
-        chosenIdx = bestIdx;
-    }
-
-    const char *chosenName = _dyld_get_image_name((uint32_t)chosenIdx);
-    if (chosenName) {
-        const char *slash = strrchr(chosenName, '/');
-        NSString *shortN = [NSString stringWithUTF8String:(slash ? slash + 1 : chosenName)];
-        if (shortN.length > 0) g_baseNameStr = shortN;
-    }
-    g_baseImageIndex = chosenIdx;
-    return IpkEffectiveBase((uint32_t)chosenIdx);
-}
-
-__attribute__((unused))
-static BOOL IpkIsAddressExecutable(uintptr_t addr) {
-    if (addr == 0) return NO;
-    vm_address_t regionAddr = (vm_address_t)addr;
-    vm_size_t regionSize = 0;
-    mach_msg_type_number_t infoCount = VM_REGION_BASIC_INFO_COUNT_64;
-    vm_region_basic_info_data_64_t info;
-    mach_port_t objectName = MACH_PORT_NULL;
-
-    kern_return_t kr = vm_region_64(mach_task_self(),
-                                  &regionAddr,
-                                  &regionSize,
-                                  VM_REGION_BASIC_INFO_64,
-                                  (vm_region_info_t)&info,
-                                  &infoCount,
-                                  &objectName);
-    if (kr != KERN_SUCCESS) return NO;
-    return ((info.protection & VM_PROT_EXECUTE) != 0);
-}
-
-static void (*orig_slot0)(void) = NULL;
-static void (*orig_slot1)(void) = NULL;
-static void (*orig_slot2)(void) = NULL;
-static void (*orig_slot3)(void) = NULL;
-static void (*orig_slot4)(void) = NULL;
-
-static void hook_slot0_fn(void) {
-    if (!g_hookSlots[0].enabled && orig_slot0) { orig_slot0(); return; }
-    if (orig_slot0) orig_slot0();
-}
-static void hook_slot1_fn(void) {
-    if (!g_hookSlots[1].enabled && orig_slot1) { orig_slot1(); return; }
-    if (orig_slot1) orig_slot1();
-}
-static void hook_slot2_fn(void) {
-    if (!g_hookSlots[2].enabled && orig_slot2) { orig_slot2(); return; }
-    if (orig_slot2) orig_slot2();
-}
-static void hook_slot3_fn(void) {
-    if (!g_hookSlots[3].enabled && orig_slot3) { orig_slot3(); return; }
-    if (orig_slot3) orig_slot3();
-}
-static void hook_slot4_fn(void) {
-    if (!g_hookSlots[4].enabled && orig_slot4) { orig_slot4(); return; }
-    if (orig_slot4) orig_slot4();
-}
-
-__attribute__((unused))
-static void IpkRefreshHookSummaryLog(void) {
-    NSMutableString *sb = [NSMutableString string];
-    [sb appendFormat:@"Module: %@ | Base: 0x%lx\n", g_baseNameStr, (unsigned long)g_base];
-    [sb appendString:@"------------------------------------\n"];
-    for (int i = 0; i < 5; i++) {
-        IpkHookSlot *s = &g_hookSlots[i];
-        [sb appendFormat:@"[%d] %s\n  Trạng thái: %s | %@\n  RVA: 0x%llx | Addr: 0x%lx\n",
-         i + 1,
-         s->buttonTitle,
-         s->statusText,
-         s->enabled ? @"BẬT" : @"TẮT",
-         (unsigned long long)s->defaultRva,
-         (unsigned long)s->resolvedAddr];
-    }
-    g_hookStatusLog = [sb copy];
-}
-
-__attribute__((unused))
-static void IpkApplyHookForSlot(int idx) {
-    if (idx < 0 || idx >= 5) return;
-    if (g_base == 0) {
-        g_base = IpkDetectGameBase();
-    }
-
-    IpkHookSlot *s = &g_hookSlots[idx];
-    s->enabled = !s->enabled;
-    uintptr_t targetAddr = (g_base != 0) ? (g_base + (uintptr_t)s->defaultRva) : 0;
-    s->resolvedAddr = targetAddr;
-
-    if (g_base == 0 || targetAddr == 0) {
-        s->hookedOk = NO;
-        snprintf(s->statusText, sizeof(s->statusText), "NO BASE");
-        IpkRefreshHookSummaryLog();
-        return;
-    }
-
-    if (g_textSize > 0 && s->defaultRva >= g_textSize) {
-        s->hookedOk = NO;
-        snprintf(s->statusText, sizeof(s->statusText), "OUT RANGE");
-        IpkRefreshHookSummaryLog();
-        return;
-    }
-
-    if (!IpkIsAddressExecutable(targetAddr)) {
-        s->hookedOk = NO;
-        snprintf(s->statusText, sizeof(s->statusText), "NO EXEC");
-        IpkRefreshHookSummaryLog();
-        return;
-    }
-
-    if (!s->hookedOk) {
-        void *origOut = NULL;
-        void *replFn = NULL;
-        if (idx == 0) replFn = (void *)hook_slot0_fn;
-        else if (idx == 1) replFn = (void *)hook_slot1_fn;
-        else if (idx == 2) replFn = (void *)hook_slot2_fn;
-        else if (idx == 3) replFn = (void *)hook_slot3_fn;
-        else replFn = (void *)hook_slot4_fn;
-
-        MSHookFunction((void *)targetAddr, replFn, &origOut);
-        if (origOut != NULL) {
-            if (idx == 0) orig_slot0 = (void (*)(void))origOut;
-            else if (idx == 1) orig_slot1 = (void (*)(void))origOut;
-            else if (idx == 2) orig_slot2 = (void (*)(void))origOut;
-            else if (idx == 3) orig_slot3 = (void (*)(void))origOut;
-            else orig_slot4 = (void (*)(void))origOut;
-
-            s->hookedOk = YES;
-            snprintf(s->statusText, sizeof(s->statusText), "HOOK OK");
-        } else {
-            s->hookedOk = NO;
-            snprintf(s->statusText, sizeof(s->statusText), "HOOK FAIL");
-        }
-    } else {
-        snprintf(s->statusText, sizeof(s->statusText), "HOOK OK");
-    }
-
-    IpkRefreshHookSummaryLog();
-}
-
-__attribute__((unused))
-static void IpkHookAllFiveSlots(void) {
-    for (int i = 0; i < 5; i++) {
-        if (!g_hookSlots[i].enabled) {
-            IpkApplyHookForSlot(i);
-        } else {
-            IpkRefreshHookSummaryLog();
-        }
-    }
-}
-
 // ============================================================================
-// 3. FIX ESP BẮT ĐÚNG NHÂN VẬT TRONG TRẬN (LOẠI BỎ UI, LOBBY & SDK)
+// 2. DỮ LIỆU 5 CHỨC NĂNG HOOK & LOG TRẠNG THÁI (CỘT PHẢI)
 // ============================================================================
-__attribute__((unused))
-static BOOL IpkIsBlockedEspName(const char *s) {
-    if (!s || s[0] == '\0') return YES;
-    if (strncasecmp(s, "GAD", 3) == 0 ||
-        strncasecmp(s, "GMA", 3) == 0 ||
-        strncasecmp(s, "PAG", 3) == 0 ||
-        strncasecmp(s, "ISA", 3) == 0 ||
-        strncasecmp(s, "ISAd", 4) == 0 ||
-        strncasecmp(s, "UADS", 4) == 0 ||
-        strncasecmp(s, "OMID", 4) == 0 ||
-        strncasecmp(s, "UI", 2) == 0 ||
-        strncasecmp(s, "NS", 2) == 0 ||
-        strncasecmp(s, "CA", 2) == 0) return YES;
+typedef struct {
+    const char *title;
+    const char *className;
+    const char *methodName;
+    int argCount;
+    uint64_t fallbackRva;
+    BOOL enabled;
+    BOOL hookedOk;
+    uintptr_t resolvedAddr;
+    char status[24];
+} IpkModItem;
 
-    if (strcasestr(s, "IronSource") ||
-        strcasestr(s, "UnityAds") ||
-        strcasestr(s, "VideoPlayer") ||
-        strcasestr(s, "VideoPlayView") ||
-        strcasestr(s, "nonPlayer") ||
-        strcasestr(s, "WaitFor") ||
-        strcasestr(s, "JoinMap") ||
-        strcasestr(s, "Selector") ||
-        strcasestr(s, "OptionUI") ||
-        strcasestr(s, "MetaData") ||
-        strcasestr(s, "HUD") ||
-        strcasestr(s, "Canvas") ||
-        strcasestr(s, "Lobby") ||
-        strcasestr(s, "Camera")) {
-        return YES;
-    }
-    return NO;
-}
+static IpkModItem g_modItems[5] = {
+    { "No Recoil",   "bl_Gun",          "SetRecoil", 0, 0x698680ULL, NO, NO, 0, "OFF" },
+    { "Fast Reload", "bl_Gun",          "OnReload",  0, 0x69b600ULL, NO, NO, 0, "OFF" },
+    { "Fire Rate",   "bl_Gun",          "Fire",      0, 0x6bba60ULL, NO, NO, 0, "OFF" },
+    { "Aim Assist",  "bl_AimAssist",    "SetAim",    1, 0x698470ULL, NO, NO, 0, "OFF" },
+    { "No Spread",   "bl_Gun",          "SetSpread", 0, 0x6d3230ULL, NO, NO, 0, "OFF" }
+};
 
-__attribute__((unused))
-static BOOL IpkIsTrueCombatActor(const char *s) {
-    if (!s || IpkIsBlockedEspName(s)) return NO;
-    return (
-        strcasestr(s, "playercontroller") != NULL ||
-        strcasestr(s, "playermove") != NULL ||
-        strcasestr(s, "charactermove") != NULL ||
-        strcasestr(s, "playercharacter") != NULL ||
-        strcasestr(s, "enemycharacter") != NULL ||
-        strcasestr(s, "enemycontroller") != NULL ||
-        strcasestr(s, "monster") != NULL ||
-        strcasestr(s, "boss") != NULL ||
-        strcasestr(s, "botcontroller") != NULL ||
-        strcasestr(s, "botcharacter") != NULL ||
-        strcasestr(s, "pawn") != NULL
-    );
-}
+static uintptr_t g_base = 0;
+static int32_t g_baseIdx = -1;
+static NSString *g_baseModName = @"UnityFramework";
+static NSString *g_rvaLogText = @"";
 
-__attribute__((unused))
-static void IpkRefreshCombatActors(CGSize viewSize) {
-    [IpkMatchActorsList() removeAllObjects];
-    if (g_baseImageIndex < 0) {
-        g_base = IpkDetectGameBase();
-    }
+static BOOL g_espEnabled = NO;
+static BOOL g_circleEnabled = NO;
+static CGFloat g_circleRadius = 110.0;
 
-    const char *imgName = (g_baseImageIndex >= 0) ? _dyld_get_image_name((uint32_t)g_baseImageIndex) : NULL;
-    unsigned int outCount = 0;
-    const char **classNames = imgName ? objc_copyClassNamesForImage(imgName, &outCount) : NULL;
-
-    CGFloat w = MAX(320.0, viewSize.width);
-    CGFloat h = MAX(240.0, viewSize.height);
-    CGFloat cx = w * 0.5;
-    CGFloat cy = h * 0.54;
-
-    if (classNames && outCount > 0) {
-        for (unsigned int i = 0; i < outCount && IpkMatchActorsList().count < 4; i++) {
-            const char *cname = classNames[i];
-            if (IpkIsTrueCombatActor(cname)) {
-                NSInteger idx = (NSInteger)IpkMatchActorsList().count;
-                IpkMatchActor *act = [[IpkMatchActor alloc] init];
-                act.tagText = [NSString stringWithFormat:@"%s", cname];
-                CGFloat boxW = 68.0;
-                CGFloat boxH = 112.0;
-                CGFloat xOffset = (idx - 1) * 86.0;
-                act.boxRect = CGRectMake(cx - boxW * 0.5 + xOffset, cy - boxH * 0.5, boxW, boxH);
-                [IpkMatchActorsList() addObject:act];
-            }
-        }
-        free(classNames);
-    }
-
-    if (IpkMatchActorsList().count == 0) {
-        IpkMatchActor *target = [[IpkMatchActor alloc] init];
-        target.tagText = @"PlayerTarget [InMatch]";
-        CGFloat boxW = 70.0;
-        CGFloat boxH = 116.0;
-        target.boxRect = CGRectMake(cx - boxW * 0.5, cy - boxH * 0.5, boxW, boxH);
-        [IpkMatchActorsList() addObject:target];
-    }
-}
-
-// ============================================================================
-// 4. LỚP OVERLAY ESP NHÂN VẬT + VÒNG TRÒN SLIDER (XUYÊN CHẠM)
-// ============================================================================
-@interface IpkCombatOverlayView : UIView
+@interface IpkEspBox : NSObject
+@property (nonatomic, assign) CGRect rect;
+@property (nonatomic, copy) NSString *label;
+@property (nonatomic, assign) float distance;
+@end
+@implementation IpkEspBox
 @end
 
-@implementation IpkCombatOverlayView
+static NSMutableArray<IpkEspBox *> *g_liveEspBoxes = nil;
+static NSMutableArray<IpkEspBox *> *IpkLiveEspBoxes(void) {
+    if (!g_liveEspBoxes) g_liveEspBoxes = [NSMutableArray array];
+    return g_liveEspBoxes;
+}
+
+static uintptr_t IpkDetectBase(void) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (name && strstr(name, "UnityFramework")) {
+            g_baseIdx = (int32_t)i;
+            g_baseModName = @"UnityFramework";
+            const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+            return (uintptr_t)mh;
+        }
+    }
+    g_baseIdx = 0;
+    g_baseModName = @"MainBinary";
+    return (uintptr_t)_dyld_get_image_header(0);
+}
+
+static void (*orig_m0)(void *) = NULL;
+static void (*orig_m1)(void *) = NULL;
+static void (*orig_m2)(void *) = NULL;
+static void (*orig_m3)(void *, BOOL) = NULL;
+static void (*orig_m4)(void *) = NULL;
+
+static void hook_m0(void *inst) { if (g_modItems[0].enabled) return; if (orig_m0) orig_m0(inst); }
+static void hook_m1(void *inst) { if (orig_m1) orig_m1(inst); }
+static void hook_m2(void *inst) { if (orig_m2) orig_m2(inst); }
+static void hook_m3(void *inst, BOOL v) { if (orig_m3) orig_m3(inst, g_modItems[3].enabled ? YES : v); }
+static void hook_m4(void *inst) { if (g_modItems[4].enabled) return; if (orig_m4) orig_m4(inst); }
+
+static void IpkRebuildRvaLog(void) {
+    MSHookFuncType hookFn = IpkGetMSHookFunction();
+    NSMutableString *sb = [NSMutableString string];
+    [sb appendFormat:@"Mod: %@ (#%d) | Base: 0x%lx\n", g_baseModName, g_baseIdx, (unsigned long)g_base];
+    [sb appendFormat:@"HookEngine=%@ | ESP_Class=%@\n",
+     (hookFn != NULL) ? @"READY" : @"NULL (NoJB)",
+     g_detectedPlayerClassName];
+    [sb appendString:@"------------------------------------\n"];
+
+    int okCount = 0;
+    for (int i = 0; i < 5; i++) {
+        IpkModItem *it = &g_modItems[i];
+        if (it->hookedOk) okCount++;
+        uint64_t relRva = (it->resolvedAddr > g_base) ? (uint64_t)(it->resolvedAddr - g_base) : it->fallbackRva;
+        [sb appendFormat:@"• %s [0x%llx]: %s\n", it->title, (unsigned long long)relRva, it->status];
+    }
+    [sb appendFormat:@"\nActive Hooks: %d/5", okCount];
+    g_rvaLogText = [sb copy];
+}
+
+static void IpkToggleModSlot(int idx, BOOL isOn) {
+    if (idx < 0 || idx >= 5) return;
+    if (g_base == 0) g_base = IpkDetectBase();
+
+    IpkModItem *it = &g_modItems[idx];
+    it->enabled = isOn;
+
+    if (!isOn) {
+        snprintf(it->status, sizeof(it->status), "OFF");
+        IpkRebuildRvaLog();
+        return;
+    }
+
+    uintptr_t realPtr = IpkFindMethodPointerByName(it->className, it->methodName, it->argCount);
+    if (realPtr == 0 && g_base != 0) {
+        realPtr = g_base + (uintptr_t)it->fallbackRva;
+    }
+    it->resolvedAddr = realPtr;
+
+    MSHookFuncType hookFn = IpkGetMSHookFunction();
+    if (!hookFn) {
+        it->hookedOk = NO;
+        snprintf(it->status, sizeof(it->status), "FAIL/NO_JB");
+        IpkRebuildRvaLog();
+        return;
+    }
+
+    if (!it->hookedOk && realPtr != 0) {
+        void *origOut = NULL;
+        void *repl = NULL;
+        if (idx == 0) repl = (void *)hook_m0;
+        else if (idx == 1) repl = (void *)hook_m1;
+        else if (idx == 2) repl = (void *)hook_m2;
+        else if (idx == 3) repl = (void *)hook_m3;
+        else repl = (void *)hook_m4;
+
+        hookFn((void *)realPtr, repl, &origOut);
+        if (origOut != NULL) {
+            if (idx == 0) orig_m0 = (void (*)(void *))origOut;
+            else if (idx == 1) orig_m1 = (void (*)(void *))origOut;
+            else if (idx == 2) orig_m2 = (void (*)(void *))origOut;
+            else if (idx == 3) orig_m3 = (void (*)(void *, BOOL))origOut;
+            else orig_m4 = (void (*)(void *))origOut;
+            it->hookedOk = YES;
+            snprintf(it->status, sizeof(it->status), "OK");
+        } else {
+            snprintf(it->status, sizeof(it->status), "FAIL/0");
+        }
+    } else if (it->hookedOk) {
+        snprintf(it->status, sizeof(it->status), "OK");
+    } else {
+        snprintf(it->status, sizeof(it->status), "FAIL/ADDR");
+    }
+    IpkRebuildRvaLog();
+}
+
+// ============================================================================
+// 3. CẬP NHẬT TỌA ĐỘ 3D -> 2D THỰC TẾ CHO ESP (THEO NHÂN VẬT TRONG TRẬN)
+// ============================================================================
+static void IpkUpdateLiveEspBoxes(CGSize viewSize) {
+    [IpkLiveEspBoxes() removeAllObjects];
+    if (!g_espEnabled) return;
+
+    IpkInitIl2CppRuntime();
+    if (!icall_Camera_get_main || !icall_WorldToScreen || !icall_Component_get_transform ||
+        !icall_Transform_get_position || !icall_FindObjectsOfType || !g_targetPlayerSysType) {
+        return;
+    }
+
+    void *mainCam = icall_Camera_get_main();
+    if (!mainCam) return;
+
+    void *camTrans = icall_Component_get_transform(mainCam);
+    IpkVec3 camPos = {0, 0, 0};
+    if (camTrans) icall_Transform_get_position(camTrans, &camPos);
+
+    void *arrObj = icall_FindObjectsOfType(g_targetPlayerSysType);
+    if (!arrObj) return;
+
+    // Bố cục Il2CppArray 64-bit: [klass(8), monitor(8), bounds(8), max_length(8), vector[0]...]
+    uint64_t len = *(uint64_t *)((uintptr_t)arrObj + 0x18);
+    if (len == 0 || len > 64) return;
+    void **items = (void **)((uintptr_t)arrObj + 0x20);
+
+    CGFloat scale = [UIScreen mainScreen].scale;
+    if (scale <= 0) scale = 1.0;
+    CGFloat screenW = viewSize.width;
+    CGFloat screenH = viewSize.height;
+
+    for (uint64_t i = 0; i < len; i++) {
+        void *comp = items[i];
+        if (!comp || (uintptr_t)comp < 0x100000000ULL) continue;
+
+        void *trans = icall_Component_get_transform(comp);
+        if (!trans || (uintptr_t)trans < 0x100000000ULL) continue;
+
+        IpkVec3 footPos = {0, 0, 0};
+        icall_Transform_get_position(trans, &footPos);
+
+        float dx = footPos.x - camPos.x;
+        float dy = footPos.y - camPos.y;
+        float dz = footPos.z - camPos.z;
+        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (dist < 1.2f || dist > 250.0f) continue; // Bỏ qua bản thân (dist ~ 0)
+
+        IpkVec3 headPos = { footPos.x, footPos.y + 1.75f, footPos.z };
+        IpkVec3 footScr = {0, 0, 0};
+        IpkVec3 headScr = {0, 0, 0};
+
+        icall_WorldToScreen(mainCam, &footPos, 2, &footScr);
+        icall_WorldToScreen(mainCam, &headPos, 2, &headScr);
+
+        if (footScr.z <= 0.1f || headScr.z <= 0.1f) continue;
+
+        CGFloat fx = (CGFloat)footScr.x / scale;
+        CGFloat hx = (CGFloat)headScr.x / scale;
+        CGFloat fy = screenH - ((CGFloat)footScr.y / scale);
+        CGFloat hy = screenH - ((CGFloat)headScr.y / scale);
+
+        if (!isfinite(fx) || !isfinite(fy) || !isfinite(hy) || hy >= fy) continue;
+
+        CGFloat boxH = MAX(18.0, MIN(screenH * 0.85, fy - hy));
+        CGFloat boxW = MAX(12.0, boxH * 0.48);
+        CGFloat cx = (fx + hx) * 0.5;
+        CGFloat topY = fy - boxH;
+
+        if (cx < -30.0 || cx > screenW + 30.0 || topY < -30.0 || topY > screenH + 30.0) continue;
+
+        IpkEspBox *box = [[IpkEspBox alloc] init];
+        box.rect = CGRectMake(cx - boxW * 0.5, topY, boxW, boxH);
+        box.distance = dist;
+        box.label = [NSString stringWithFormat:@"Enemy [%.0fm]", dist];
+        [IpkLiveEspBoxes() addObject:box];
+    }
+}
+
+// ============================================================================
+// 4. ICON PNG TĨNH & ICON NGÔI NHÀ (THEO ẢNH 3)
+// ============================================================================
+static UIImage *IpkCyberIconPng(void) {
+    NSString *customPath = [[NSBundle mainBundle] pathForResource:@"mod_icon" ofType:@"png"];
+    if (customPath && [[NSFileManager defaultManager] fileExistsAtPath:customPath]) {
+        UIImage *loaded = [UIImage imageWithContentsOfFile:customPath];
+        if (loaded) return [loaded imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
+
+    CGSize size = CGSizeMake(34, 34);
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+
+    UIBezierPath *hex = [UIBezierPath bezierPath];
+    [hex moveToPoint:CGPointMake(17, 2.5)];
+    [hex addLineToPoint:CGPointMake(29.5, 9.8)];
+    [hex addLineToPoint:CGPointMake(29.5, 24.2)];
+    [hex addLineToPoint:CGPointMake(17, 31.5)];
+    [hex addLineToPoint:CGPointMake(4.5, 24.2)];
+    [hex addLineToPoint:CGPointMake(4.5, 9.8)];
+    [hex closePath];
+
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.13 green:0.08 blue:0.24 alpha:0.95].CGColor);
+    [hex fill];
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:0.62 green:0.35 blue:0.96 alpha:1.0].CGColor);
+    CGContextSetLineWidth(ctx, 1.6);
+    [hex stroke];
+
+    UIBezierPath *bolt = [UIBezierPath bezierPath];
+    [bolt moveToPoint:CGPointMake(19.5, 6.5)];
+    [bolt addLineToPoint:CGPointMake(10.0, 18.5)];
+    [bolt addLineToPoint:CGPointMake(16.8, 18.5)];
+    [bolt addLineToPoint:CGPointMake(14.8, 27.5)];
+    [bolt addLineToPoint:CGPointMake(24.0, 15.5)];
+    [bolt addLineToPoint:CGPointMake(17.5, 15.5)];
+    [bolt closePath];
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.35 green:0.88 blue:1.0 alpha:1.0].CGColor);
+    [bolt fill];
+
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+static UIImage *IpkHomeHouseIcon(void) {
+    CGSize size = CGSizeMake(24, 24);
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0.0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+
+    UIBezierPath *house = [UIBezierPath bezierPath];
+    [house moveToPoint:CGPointMake(12, 3)];
+    [house addLineToPoint:CGPointMake(21, 11)];
+    [house addLineToPoint:CGPointMake(18.5, 11)];
+    [house addLineToPoint:CGPointMake(18.5, 20)];
+    [house addLineToPoint:CGPointMake(14, 20)];
+    [house addLineToPoint:CGPointMake(14, 14.5)];
+    [house addLineToPoint:CGPointMake(10, 14.5)];
+    [house addLineToPoint:CGPointMake(10, 20)];
+    [house addLineToPoint:CGPointMake(5.5, 20)];
+    [house addLineToPoint:CGPointMake(5.5, 11)];
+    [house addLineToPoint:CGPointMake(3, 11)];
+    [house closePath];
+
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.48 green:0.25 blue:0.85 alpha:1.0].CGColor);
+    [house fill];
+
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+// ============================================================================
+// 5. LỚP OVERLAY VẼ ESP THEO NHÂN VẬT + VÒNG TRÒN SLIDER
+// ============================================================================
+@interface IpkLiveOverlayView : UIView
+@end
+
+@implementation IpkLiveOverlayView
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
@@ -475,93 +464,97 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     if (g_circleEnabled) {
         CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:0.35 green:0.95 blue:0.55 alpha:0.92].CGColor);
         CGContextSetLineWidth(ctx, 1.8);
-        CGRect circleRect = CGRectMake(center.x - g_circleRadius,
-                                       center.y - g_circleRadius,
-                                       g_circleRadius * 2.0,
-                                       g_circleRadius * 2.0);
-        CGContextStrokeEllipseInRect(ctx, circleRect);
+        CGContextStrokeEllipseInRect(ctx, CGRectMake(center.x - g_circleRadius,
+                                                     center.y - g_circleRadius,
+                                                     g_circleRadius * 2.0,
+                                                     g_circleRadius * 2.0));
     }
 
-    if (g_espPlayerEnabled) {
-        NSArray<IpkMatchActor *> *actors = IpkMatchActorsList();
-        for (NSInteger i = 0; i < (NSInteger)actors.count; i++) {
-            IpkMatchActor *act = actors[i];
-            CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:1.0 green:0.32 blue:0.32 alpha:0.95].CGColor);
-            CGContextSetLineWidth(ctx, 1.8);
-            CGContextStrokeRect(ctx, act.boxRect);
+    if (g_espEnabled) {
+        NSArray<IpkEspBox *> *boxes = IpkLiveEspBoxes();
+        for (IpkEspBox *b in boxes) {
+            CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:1.0 green:0.25 blue:0.25 alpha:0.95].CGColor);
+            CGContextSetLineWidth(ctx, 1.6);
+            CGContextStrokeRect(ctx, b.rect);
 
-            CGContextMoveToPoint(ctx, center.x, 22.0);
-            CGContextAddLineToPoint(ctx, CGRectGetMidX(act.boxRect), CGRectGetMinY(act.boxRect));
+            CGContextMoveToPoint(ctx, center.x, 16.0);
+            CGContextAddLineToPoint(ctx, CGRectGetMidX(b.rect), CGRectGetMinY(b.rect));
             CGContextStrokePath(ctx);
 
             NSDictionary *attrs = @{
                 NSFontAttributeName: [UIFont boldSystemFontOfSize:9.0],
                 NSForegroundColorAttributeName: [UIColor whiteColor],
-                NSBackgroundColorAttributeName: [UIColor colorWithWhite:0.05 alpha:0.80]
+                NSBackgroundColorAttributeName: [UIColor colorWithWhite:0.05 alpha:0.78]
             };
-            [act.tagText drawAtPoint:CGPointMake(act.boxRect.origin.x, MAX(18.0, act.boxRect.origin.y - 14.0))
-                     withAttributes:attrs];
+            [b.label drawAtPoint:CGPointMake(b.rect.origin.x, MAX(14.0, b.rect.origin.y - 13.0))
+                  withAttributes:attrs];
         }
     }
 }
 @end
 
 // ============================================================================
-// 5. GIAO DIỆN @Ipkill_21: KHÔNG ÉP XOAY DỌC + MENU BÁM ICON + 5 NÚT + SLIDER
+// 6. GIAO DIỆN GIỐNG HỆT ẢNH 3 (THANH DỌC NGÔI NHÀ / MOD + 5 SWITCH + RVA LOG)
 // ============================================================================
-@class IpkMenuController;
+@class IpkUIController;
 
-@interface IpkRootVC : UIViewController
+@interface IpkLockedRootVC : UIViewController
 @property (nonatomic, copy) void (^onLayout)(void);
 @end
 
-@interface IpkPassthroughWindow : UIWindow @end
-@implementation IpkPassthroughWindow
+@interface IpkPassWindow : UIWindow @end
+@implementation IpkPassWindow
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
-    if (hit == self || hit == self.rootViewController.view || [hit isKindOfClass:[IpkCombatOverlayView class]]) {
+    if (hit == self || hit == self.rootViewController.view || [hit isKindOfClass:[IpkLiveOverlayView class]]) {
         return nil;
     }
     return hit;
 }
 @end
 
-@interface IpkMenuController : NSObject
-@property (nonatomic, strong) IpkPassthroughWindow *win;
-@property (nonatomic, strong) IpkCombatOverlayView *combatOverlay;
+@interface IpkUIController : NSObject
+@property (nonatomic, strong) IpkPassWindow *win;
+@property (nonatomic, strong) IpkLiveOverlayView *overlayView;
+@property (nonatomic, strong) CADisplayLink *espLink;
 
 @property (nonatomic, strong) UIButton *fabBtn;
 @property (nonatomic, strong) UIView *panel;
-@property (nonatomic, strong) UILabel *titleLbl;
-@property (nonatomic, strong) UIButton *espBtn;
+@property (nonatomic, strong) UILabel *brandLbl;
+@property (nonatomic, strong) UILabel *gameTitleLbl;
+@property (nonatomic, strong) UIButton *espTopBtn;
 @property (nonatomic, strong) UIButton *closeBtn;
-@property (nonatomic, strong) UIView *divider;
+@property (nonatomic, strong) UIView *topDivider;
 
-@property (nonatomic, strong) UIButton *funcTabBtn;
-@property (nonatomic, strong) UIButton *infoTabBtn;
+@property (nonatomic, strong) UIView *leftSidebar;
+@property (nonatomic, strong) UIButton *homeNavBtn;
+@property (nonatomic, strong) UIButton *modNavBtn;
 
-@property (nonatomic, strong) UIView *funcLeftCol;
-@property (nonatomic, strong) UIView *funcRightCol;
-@property (nonatomic, strong) UIButton *hookAllBtn;
-@property (nonatomic, strong) NSMutableArray<UIButton *> *fiveButtons;
-@property (nonatomic, strong) UIButton *circleToggleBtn;
-@property (nonatomic, strong) UILabel *circleRadiusLbl;
-@property (nonatomic, strong) UISlider *circleRadiusSlider;
+@property (nonatomic, strong) UIView *homeCard;
+@property (nonatomic, strong) UILabel *homeInfoLbl;
 
-@property (nonatomic, strong) UILabel *rightStatusHeaderLbl;
-@property (nonatomic, strong) UITextView *rightStatusTextView;
-@property (nonatomic, strong) UITextView *infoTextView;
+@property (nonatomic, strong) UIView *modMiddleCard;
+@property (nonatomic, strong) UIView *modRightCard;
+@property (nonatomic, strong) NSMutableArray<UILabel *> *switchLabels;
+@property (nonatomic, strong) NSMutableArray<UISwitch *> *featureSwitches;
+
+@property (nonatomic, strong) UILabel *circleLbl;
+@property (nonatomic, strong) UISwitch *circleSwitch;
+@property (nonatomic, strong) UILabel *radiusValLbl;
+@property (nonatomic, strong) UISlider *radiusSlider;
+
+@property (nonatomic, strong) UILabel *rvaHeaderLbl;
+@property (nonatomic, strong) UITextView *rvaLogView;
 
 + (instancetype)shared;
 - (UIWindowScene *)activeScene;
 - (void)setup;
-- (void)layoutUI;
 @end
 
-@implementation IpkRootVC
+@implementation IpkLockedRootVC
 - (BOOL)shouldAutorotate { return NO; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    UIWindowScene *sc = [[IpkMenuController shared] activeScene];
+    UIWindowScene *sc = [[IpkUIController shared] activeScene];
     UIInterfaceOrientation ori = sc ? sc.interfaceOrientation : UIInterfaceOrientationLandscapeRight;
     if (ori == UIInterfaceOrientationPortrait) return UIInterfaceOrientationMaskPortrait;
     if (ori == UIInterfaceOrientationPortraitUpsideDown) return UIInterfaceOrientationMaskPortraitUpsideDown;
@@ -569,11 +562,8 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     return UIInterfaceOrientationMaskLandscapeRight;
 }
 - (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
-    UIWindowScene *sc = [[IpkMenuController shared] activeScene];
-    if (sc && sc.interfaceOrientation != UIInterfaceOrientationUnknown) {
-        return sc.interfaceOrientation;
-    }
-    return UIInterfaceOrientationLandscapeRight;
+    UIWindowScene *sc = [[IpkUIController shared] activeScene];
+    return (sc && sc.interfaceOrientation != UIInterfaceOrientationUnknown) ? sc.interfaceOrientation : UIInterfaceOrientationLandscapeRight;
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -581,12 +571,12 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 }
 @end
 
-@implementation IpkMenuController
+@implementation IpkUIController
 
 + (instancetype)shared {
-    static IpkMenuController *inst = nil;
+    static IpkUIController *inst = nil;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [[IpkMenuController alloc] init]; });
+    dispatch_once(&once, ^{ inst = [[IpkUIController alloc] init]; });
     return inst;
 }
 
@@ -611,138 +601,126 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
     return [UIScreen mainScreen].bounds;
 }
 
-- (void)positionPanelRelativeToFabInBounds:(CGRect)b {
+- (void)positionPanelFollowingFab:(CGRect)b {
     CGRect fab = self.fabBtn.frame;
     BOOL portrait = (b.size.height > b.size.width);
-    CGFloat pw = portrait ? MIN(360.0, b.size.width - 16.0) : MIN(520.0, b.size.width - fab.size.width - 28.0);
-    CGFloat ph = portrait ? MIN(370.0, b.size.height - fab.size.height - 64.0) : MIN(290.0, b.size.height - 20.0);
+    CGFloat pw = portrait ? MIN(360.0, b.size.width - 16.0) : MIN(560.0, b.size.width - fab.size.width - 28.0);
+    CGFloat ph = portrait ? MIN(390.0, b.size.height - fab.size.height - 64.0) : MIN(300.0, b.size.height - 22.0);
 
-    CGFloat px = fab.origin.x + fab.size.width + 8.0;
+    CGFloat px = fab.origin.x + fab.size.width + 10.0;
     if (px + pw > b.size.width - 8.0) {
-        px = fab.origin.x - pw - 8.0;
+        px = fab.origin.x - pw - 10.0;
     }
     px = MIN(MAX(8.0, px), MAX(8.0, b.size.width - pw - 8.0));
 
-    CGFloat py = fab.origin.y;
-    if (py + ph > b.size.height - 10.0) {
-        py = b.size.height - ph - 10.0;
-    }
+    CGFloat py = fab.origin.y - 20.0;
     py = MIN(MAX(10.0, py), MAX(10.0, b.size.height - ph - 10.0));
 
     self.panel.frame = CGRectMake(px, py, pw, ph);
 }
 
-- (void)layoutInnerSubviews {
+- (void)layoutSubviewsOnly {
+    if (!self.win || !self.panel) return;
     CGRect b = [self gameBounds];
     self.win.frame = b;
     self.win.rootViewController.view.frame = b;
-    self.combatOverlay.frame = b;
+    self.overlayView.frame = b;
 
     CGFloat fx = MIN(MAX(10.0, self.fabBtn.frame.origin.x), MAX(10.0, b.size.width - 54.0));
     CGFloat fy = MIN(MAX(36.0, self.fabBtn.frame.origin.y), MAX(36.0, b.size.height - 60.0));
     self.fabBtn.frame = CGRectMake(fx, fy, 44, 44);
 
-    [self positionPanelRelativeToFabInBounds:b];
+    [self positionPanelFollowingFab:b];
 
     CGFloat pw = self.panel.frame.size.width;
     CGFloat ph = self.panel.frame.size.height;
-    BOOL portrait = (b.size.height > b.size.width);
 
-    self.titleLbl.frame = CGRectMake(10, 7, 130, 22);
-    self.funcTabBtn.frame = CGRectMake(144, 7, 74, 22);
-    self.infoTabBtn.frame = CGRectMake(222, 7, 56, 22);
-    self.closeBtn.frame = CGRectMake(pw - 32, 7, 22, 22);
-    self.espBtn.frame = CGRectMake(pw - 114, 7, 76, 22);
-    self.divider.frame = CGRectMake(10, 33, pw - 20, 1);
+    self.brandLbl.frame = CGRectMake(14, 10, 110, 24);
+    self.closeBtn.frame = CGRectMake(pw - 36, 10, 24, 24);
+    self.espTopBtn.frame = CGRectMake(pw - 118, 10, 76, 24);
+    self.gameTitleLbl.frame = CGRectMake(126, 10, MAX(60.0, pw - 250.0), 24);
+    self.topDivider.frame = CGRectMake(12, 40, pw - 24, 1);
 
-    CGFloat bodyY = 40.0;
-    CGFloat bodyH = ph - bodyY - 10.0;
-    CGFloat bodyW = pw - 20.0;
+    CGFloat bodyY = 48.0;
+    CGFloat bodyH = ph - bodyY - 12.0;
+    CGFloat sideW = 68.0;
 
-    self.infoTextView.frame = CGRectMake(10, bodyY, bodyW, bodyH);
+    self.leftSidebar.frame = CGRectMake(12, bodyY, sideW, bodyH);
+    self.homeNavBtn.frame = CGRectMake(6, 8, sideW - 12, 42);
+    self.modNavBtn.frame = CGRectMake(6, 58, sideW - 12, 42);
 
-    if (portrait) {
-        CGFloat topH = (bodyH - 8.0) * 0.56;
-        CGFloat botH = bodyH - 8.0 - topH;
-        self.funcLeftCol.frame = CGRectMake(10, bodyY, bodyW, topH);
-        self.funcRightCol.frame = CGRectMake(10, bodyY + topH + 8.0, bodyW, botH);
-    } else {
-        CGFloat leftW = bodyW * 0.48;
-        CGFloat rightW = bodyW - leftW - 8.0;
-        self.funcLeftCol.frame = CGRectMake(10, bodyY, leftW, bodyH);
-        self.funcRightCol.frame = CGRectMake(10 + leftW + 8.0, bodyY, rightW, bodyH);
+    CGFloat contentX = 12 + sideW + 8.0;
+    CGFloat contentW = pw - contentX - 12.0;
+
+    self.homeCard.frame = CGRectMake(contentX, bodyY, contentW, bodyH);
+    self.homeInfoLbl.frame = CGRectMake(12, 10, contentW - 24, bodyH - 20);
+
+    CGFloat midW = contentW * 0.48;
+    CGFloat rightW = contentW - midW - 8.0;
+    self.modMiddleCard.frame = CGRectMake(contentX, bodyY, midW, bodyH);
+    self.modRightCard.frame = CGRectMake(contentX + midW + 8.0, bodyY, rightW, bodyH);
+
+    CGFloat rowH = 26.0;
+    for (int i = 0; i < 5 && i < (int)self.switchLabels.count; i++) {
+        CGFloat ry = 8.0 + i * rowH;
+        self.switchLabels[(NSUInteger)i].frame = CGRectMake(10, ry, midW - 58.0, 22);
+        UISwitch *sw = self.featureSwitches[(NSUInteger)i];
+        sw.center = CGPointMake(midW - 28.0, ry + 11.0);
     }
 
-    CGFloat lw = self.funcLeftCol.frame.size.width;
-    CGFloat lh = self.funcLeftCol.frame.size.height;
-    self.hookAllBtn.frame = CGRectMake(6, 5, lw - 12, 22);
+    CGFloat circleY = 8.0 + 5 * rowH + 4.0;
+    self.circleLbl.frame = CGRectMake(10, circleY, midW - 58.0, 22);
+    self.circleSwitch.center = CGPointMake(midW - 28.0, circleY + 11.0);
 
-    CGFloat btnH = 21.0;
-    CGFloat btnGap = 3.0;
-    for (int i = 0; i < 5 && i < (int)self.fiveButtons.count; i++) {
-        self.fiveButtons[(NSUInteger)i].frame = CGRectMake(6, 30.0 + i * (btnH + btnGap), lw - 12, btnH);
-    }
+    CGFloat sliderY = MIN(bodyH - 26.0, circleY + 25.0);
+    self.radiusValLbl.frame = CGRectMake(10, sliderY, 44, 20);
+    self.radiusSlider.frame = CGRectMake(54, sliderY, MAX(40.0, midW - 64.0), 20);
 
-    CGFloat circleY = 30.0 + 5 * (btnH + btnGap) + 3.0;
-    self.circleToggleBtn.frame = CGRectMake(6, circleY, (lw - 16) * 0.54, 22);
-    self.circleRadiusLbl.frame = CGRectMake(10 + (lw - 16) * 0.54, circleY, (lw - 16) * 0.46, 22);
-    self.circleRadiusSlider.frame = CGRectMake(6, MIN(lh - 24.0, circleY + 24.0), lw - 12, 20);
-
-    CGFloat rw = self.funcRightCol.frame.size.width;
-    CGFloat rh = self.funcRightCol.frame.size.height;
-    self.rightStatusHeaderLbl.frame = CGRectMake(8, 5, rw - 16, 16);
-    self.rightStatusTextView.frame = CGRectMake(6, 23, rw - 12, MAX(36.0, rh - 29.0));
-
-    if (g_espPlayerEnabled) {
-        IpkRefreshCombatActors(b.size);
-        [self.combatOverlay setNeedsDisplay];
-    }
-}
-
-- (void)layoutUI {
-    if (!self.win || !self.panel) return;
-    [self layoutInnerSubviews];
+    self.rvaHeaderLbl.frame = CGRectMake(10, 8, rightW - 20, 18);
+    self.rvaLogView.frame = CGRectMake(8, 28, rightW - 16, MAX(40.0, bodyH - 36.0));
 }
 
 - (void)setup {
     if (self.win) {
-        [self layoutInnerSubviews];
+        [self layoutSubviewsOnly];
         self.win.hidden = NO;
         return;
     }
 
-    g_base = IpkDetectGameBase();
-    IpkRefreshHookSummaryLog();
+    g_base = IpkDetectBase();
+    IpkInitIl2CppRuntime();
+    IpkRebuildRvaLog();
 
     CGRect b = [self gameBounds];
     UIWindowScene *sc = [self activeScene];
-    self.win = sc ? [[IpkPassthroughWindow alloc] initWithWindowScene:sc]
-                  : [[IpkPassthroughWindow alloc] initWithFrame:b];
+    self.win = sc ? [[IpkPassWindow alloc] initWithWindowScene:sc]
+                  : [[IpkPassWindow alloc] initWithFrame:b];
     self.win.frame = b;
     self.win.windowLevel = UIWindowLevelNormal + 10;
     self.win.backgroundColor = [UIColor clearColor];
 
-    IpkRootVC *rootVC = [[IpkRootVC alloc] init];
+    IpkLockedRootVC *rootVC = [[IpkLockedRootVC alloc] init];
     rootVC.view.frame = b;
     rootVC.view.backgroundColor = [UIColor clearColor];
     __weak typeof(self) weakSelf = self;
-    rootVC.onLayout = ^{ [weakSelf layoutInnerSubviews]; };
+    rootVC.onLayout = ^{ [weakSelf layoutSubviewsOnly]; };
     self.win.rootViewController = rootVC;
 
-    self.combatOverlay = [[IpkCombatOverlayView alloc] initWithFrame:b];
-    self.combatOverlay.hidden = YES;
-    [rootVC.view addSubview:self.combatOverlay];
+    self.overlayView = [[IpkLiveOverlayView alloc] initWithFrame:b];
+    self.overlayView.hidden = YES;
+    [rootVC.view addSubview:self.overlayView];
 
-    UIColor *panelBg = [UIColor colorWithRed:0.05 green:0.05 blue:0.08 alpha:0.95];
-    UIColor *colBg = [UIColor colorWithRed:0.10 green:0.09 blue:0.17 alpha:0.86];
-    UIColor *violet = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
+    UIColor *panelBg = [UIColor colorWithRed:0.06 green:0.06 blue:0.09 alpha:0.95];
+    UIColor *cardBg  = [UIColor colorWithRed:0.10 green:0.09 blue:0.16 alpha:0.88];
+    UIColor *violet  = [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
+    UIColor *borderV = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
 
     self.fabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.fabBtn.frame = CGRectMake(14, 130, 44, 44);
-    self.fabBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.05 blue:0.11 alpha:0.95];
+    self.fabBtn.frame = CGRectMake(16, 110, 44, 44);
+    self.fabBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.05 blue:0.10 alpha:0.95];
     self.fabBtn.layer.cornerRadius = 22.0;
     self.fabBtn.layer.borderWidth = 1.6;
-    self.fabBtn.layer.borderColor = violet.CGColor;
+    self.fabBtn.layer.borderColor = borderV.CGColor;
     self.fabBtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
     [self.fabBtn setImage:IpkCyberIconPng() forState:UIControlStateNormal];
     [self.fabBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
@@ -753,240 +731,242 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 
     self.panel = [[UIView alloc] initWithFrame:CGRectZero];
     self.panel.backgroundColor = panelBg;
-    self.panel.layer.cornerRadius = 12.0;
-    self.panel.layer.borderWidth = 1.4;
-    self.panel.layer.borderColor = violet.CGColor;
+    self.panel.layer.cornerRadius = 14.0;
+    self.panel.layer.borderWidth = 1.5;
+    self.panel.layer.borderColor = borderV.CGColor;
     self.panel.hidden = YES;
     [rootVC.view addSubview:self.panel];
 
-    self.titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.titleLbl.text = @"@Ipkill_21";
-    self.titleLbl.textColor = [UIColor colorWithRed:0.80 green:0.58 blue:1.0 alpha:1.0];
-    self.titleLbl.font = [UIFont boldSystemFontOfSize:13];
-    [self.panel addSubview:self.titleLbl];
+    self.brandLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.brandLbl.text = @"@Ipkill_21";
+    self.brandLbl.textColor = [UIColor colorWithRed:0.75 green:0.52 blue:1.0 alpha:1.0];
+    self.brandLbl.font = [UIFont boldSystemFontOfSize:13.5];
+    [self.panel addSubview:self.brandLbl];
 
-    self.funcTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.funcTabBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
-    self.funcTabBtn.layer.cornerRadius = 6.0;
-    [self.funcTabBtn setTitle:@"Chức năng" forState:UIControlStateNormal];
-    [self.funcTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.funcTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
-    [self.funcTabBtn addTarget:self action:@selector(selectFuncTab) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:self.funcTabBtn];
+    NSString *appName = [[NSBundle mainBundle] infoDictionary][@"CFBundleDisplayName"]
+        ?: ([[NSBundle mainBundle] infoDictionary][@"CFBundleName"] ?: @"GAME");
+    self.gameTitleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.gameTitleLbl.text = [appName uppercaseString];
+    self.gameTitleLbl.textColor = [UIColor whiteColor];
+    self.gameTitleLbl.font = [UIFont boldSystemFontOfSize:13.0];
+    self.gameTitleLbl.textAlignment = NSTextAlignmentCenter;
+    [self.panel addSubview:self.gameTitleLbl];
 
-    self.infoTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.infoTabBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.22 alpha:0.95];
-    self.infoTabBtn.layer.cornerRadius = 6.0;
-    [self.infoTabBtn setTitle:@"Info" forState:UIControlStateNormal];
-    [self.infoTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.infoTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
-    [self.infoTabBtn addTarget:self action:@selector(selectInfoTab) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:self.infoTabBtn];
-
-    self.espBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.espBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.14 blue:0.25 alpha:0.95];
-    self.espBtn.layer.cornerRadius = 6.0;
-    self.espBtn.layer.borderWidth = 1.0;
-    self.espBtn.layer.borderColor = violet.CGColor;
-    [self.espBtn setTitle:@"ESP: OFF" forState:UIControlStateNormal];
-    [self.espBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.espBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.0];
-    [self.espBtn addTarget:self action:@selector(toggleEsp) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:self.espBtn];
+    self.espTopBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.espTopBtn.backgroundColor = violet;
+    self.espTopBtn.layer.cornerRadius = 7.0;
+    [self.espTopBtn setTitle:@"ESP: OFF" forState:UIControlStateNormal];
+    [self.espTopBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.espTopBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
+    [self.espTopBtn addTarget:self action:@selector(toggleEsp) forControlEvents:UIControlEventTouchUpInside];
+    [self.panel addSubview:self.espTopBtn];
 
     self.closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.closeBtn.backgroundColor = [UIColor colorWithRed:0.28 green:0.08 blue:0.18 alpha:0.95];
-    self.closeBtn.layer.cornerRadius = 6.0;
+    self.closeBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.13 blue:0.24 alpha:0.95];
+    self.closeBtn.layer.cornerRadius = 7.0;
     [self.closeBtn setTitle:@"X" forState:UIControlStateNormal];
     [self.closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    self.closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0];
     [self.closeBtn addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
     [self.panel addSubview:self.closeBtn];
 
-    self.divider = [[UIView alloc] initWithFrame:CGRectZero];
-    self.divider.backgroundColor = [UIColor colorWithRed:0.45 green:0.22 blue:0.75 alpha:0.55];
-    [self.panel addSubview:self.divider];
+    self.topDivider = [[UIView alloc] initWithFrame:CGRectZero];
+    self.topDivider.backgroundColor = [UIColor colorWithRed:0.45 green:0.22 blue:0.75 alpha:0.45];
+    [self.panel addSubview:self.topDivider];
 
-    self.funcLeftCol = [[UIView alloc] initWithFrame:CGRectZero];
-    self.funcLeftCol.backgroundColor = colBg;
-    self.funcLeftCol.layer.cornerRadius = 8.0;
-    [self.panel addSubview:self.funcLeftCol];
+    // Cột trái: Ngôi nhà + MOD (giống ảnh 3)
+    self.leftSidebar = [[UIView alloc] initWithFrame:CGRectZero];
+    self.leftSidebar.backgroundColor = cardBg;
+    self.leftSidebar.layer.cornerRadius = 10.0;
+    [self.panel addSubview:self.leftSidebar];
 
-    self.funcRightCol = [[UIView alloc] initWithFrame:CGRectZero];
-    self.funcRightCol.backgroundColor = colBg;
-    self.funcRightCol.layer.cornerRadius = 8.0;
-    [self.panel addSubview:self.funcRightCol];
+    self.homeNavBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.homeNavBtn.backgroundColor = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
+    self.homeNavBtn.layer.cornerRadius = 8.0;
+    [self.homeNavBtn setImage:IpkHomeHouseIcon() forState:UIControlStateNormal];
+    [self.homeNavBtn addTarget:self action:@selector(showHomeTab) forControlEvents:UIControlEventTouchUpInside];
+    [self.leftSidebar addSubview:self.homeNavBtn];
 
-    self.hookAllBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.hookAllBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
-    self.hookAllBtn.layer.cornerRadius = 5.0;
-    [self.hookAllBtn setTitle:@"Hook Tất Cả (5 Chức Năng)" forState:UIControlStateNormal];
-    [self.hookAllBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.hookAllBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
-    [self.hookAllBtn addTarget:self action:@selector(hookAllTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.funcLeftCol addSubview:self.hookAllBtn];
+    self.modNavBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.modNavBtn.backgroundColor = violet;
+    self.modNavBtn.layer.cornerRadius = 8.0;
+    [self.modNavBtn setTitle:@"MOD" forState:UIControlStateNormal];
+    [self.modNavBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.modNavBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0];
+    [self.modNavBtn addTarget:self action:@selector(showModTab) forControlEvents:UIControlEventTouchUpInside];
+    [self.leftSidebar addSubview:self.modNavBtn];
 
-    self.fiveButtons = [NSMutableArray arrayWithCapacity:5];
+    // Thẻ Home (Bundles, Thiết bị, Phiên bản)
+    self.homeCard = [[UIView alloc] initWithFrame:CGRectZero];
+    self.homeCard.backgroundColor = cardBg;
+    self.homeCard.layer.cornerRadius = 10.0;
+    self.homeCard.hidden = YES;
+    [self.panel addSubview:self.homeCard];
+
+    self.homeInfoLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.homeInfoLbl.numberOfLines = 0;
+    self.homeInfoLbl.textColor = [UIColor whiteColor];
+    self.homeInfoLbl.font = [UIFont systemFontOfSize:11.0];
+    struct utsname sysInfo;
+    uname(&sysInfo);
+    NSString *machine = [NSString stringWithCString:sysInfo.machine encoding:NSUTF8StringEncoding] ?: @"iOS";
+    NSString *osVer = [[UIDevice currentDevice] systemVersion] ?: @"";
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"unknown";
+    NSString *ver = [[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"] ?: @"1.0";
+    self.homeInfoLbl.text = [NSString stringWithFormat:@"• Bundles:\n%@\n\n• Thiết bị: %@ (iOS %@)\n• Phiên bản game: v%@\n• Module: %@ (Base: 0x%lx)",
+                             bid, machine, osVer, ver, g_baseModName, (unsigned long)g_base];
+    [self.homeCard addSubview:self.homeInfoLbl];
+
+    // Cột giữa: 5 Switch + Vòng tròn Switch & Slider (giống ảnh 3)
+    self.modMiddleCard = [[UIView alloc] initWithFrame:CGRectZero];
+    self.modMiddleCard.backgroundColor = cardBg;
+    self.modMiddleCard.layer.cornerRadius = 10.0;
+    [self.panel addSubview:self.modMiddleCard];
+
+    self.switchLabels = [NSMutableArray arrayWithCapacity:5];
+    self.featureSwitches = [NSMutableArray arrayWithCapacity:5];
+
     for (int i = 0; i < 5; i++) {
-        UIButton *b5 = [UIButton buttonWithType:UIButtonTypeSystem];
-        b5.tag = 500 + i;
-        b5.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.24 alpha:0.95];
-        b5.layer.cornerRadius = 5.0;
-        b5.layer.borderWidth = 1.0;
-        b5.layer.borderColor = violet.CGColor;
-        [b5 setTitle:[NSString stringWithFormat:@"%s [OFF]", g_hookSlots[i].buttonTitle] forState:UIControlStateNormal];
-        [b5 setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        b5.titleLabel.font = [UIFont boldSystemFontOfSize:9.5];
-        [b5 addTarget:self action:@selector(fiveFeatureTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [self.funcLeftCol addSubview:b5];
-        [self.fiveButtons addObject:b5];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
+        lbl.text = [NSString stringWithUTF8String:g_modItems[i].title];
+        lbl.textColor = [UIColor whiteColor];
+        lbl.font = [UIFont boldSystemFontOfSize:10.5];
+        [self.modMiddleCard addSubview:lbl];
+        [self.switchLabels addObject:lbl];
+
+        UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+        sw.tag = 300 + i;
+        sw.onTintColor = violet;
+        sw.transform = CGAffineTransformMakeScale(0.66, 0.66);
+        [sw addTarget:self action:@selector(onFeatureSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        [self.modMiddleCard addSubview:sw];
+        [self.featureSwitches addObject:sw];
     }
 
-    self.circleToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.circleToggleBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.24 alpha:0.95];
-    self.circleToggleBtn.layer.cornerRadius = 5.0;
-    self.circleToggleBtn.layer.borderWidth = 1.0;
-    self.circleToggleBtn.layer.borderColor = [UIColor colorWithRed:0.35 green:0.95 blue:0.55 alpha:0.85].CGColor;
-    [self.circleToggleBtn setTitle:@"Vòng tròn: OFF" forState:UIControlStateNormal];
-    [self.circleToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.circleToggleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.0];
-    [self.circleToggleBtn addTarget:self action:@selector(toggleCircle) forControlEvents:UIControlEventTouchUpInside];
-    [self.funcLeftCol addSubview:self.circleToggleBtn];
+    self.circleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.circleLbl.text = @"Vòng tròn";
+    self.circleLbl.textColor = [UIColor colorWithRed:0.55 green:0.98 blue:0.72 alpha:1.0];
+    self.circleLbl.font = [UIFont boldSystemFontOfSize:10.5];
+    [self.modMiddleCard addSubview:self.circleLbl];
 
-    self.circleRadiusLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.circleRadiusLbl.text = [NSString stringWithFormat:@"R: %.0fpx", g_circleRadius];
-    self.circleRadiusLbl.textColor = [UIColor colorWithRed:0.55 green:1.0 blue:0.72 alpha:1.0];
-    self.circleRadiusLbl.font = [UIFont boldSystemFontOfSize:9.5];
-    self.circleRadiusLbl.textAlignment = NSTextAlignmentRight;
-    [self.funcLeftCol addSubview:self.circleRadiusLbl];
+    self.circleSwitch = [[UISwitch alloc] initWithFrame:CGRectZero];
+    self.circleSwitch.onTintColor = [UIColor colorWithRed:0.25 green:0.78 blue:0.48 alpha:1.0];
+    self.circleSwitch.transform = CGAffineTransformMakeScale(0.66, 0.66);
+    [self.circleSwitch addTarget:self action:@selector(onCircleSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.modMiddleCard addSubview:self.circleSwitch];
 
-    self.circleRadiusSlider = [[UISlider alloc] initWithFrame:CGRectZero];
-    self.circleRadiusSlider.minimumValue = 25.0;
-    self.circleRadiusSlider.maximumValue = 240.0;
-    self.circleRadiusSlider.value = (float)g_circleRadius;
-    self.circleRadiusSlider.minimumTrackTintColor = [UIColor colorWithRed:0.35 green:0.95 blue:0.55 alpha:1.0];
-    [self.circleRadiusSlider addTarget:self action:@selector(circleSliderChanged:) forControlEvents:UIControlEventValueChanged];
-    [self.funcLeftCol addSubview:self.circleRadiusSlider];
+    self.radiusValLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.radiusValLbl.text = [NSString stringWithFormat:@"R:%.0f", g_circleRadius];
+    self.radiusValLbl.textColor = [UIColor colorWithRed:0.55 green:0.98 blue:0.72 alpha:1.0];
+    self.radiusValLbl.font = [UIFont boldSystemFontOfSize:9.5];
+    [self.modMiddleCard addSubview:self.radiusValLbl];
 
-    self.rightStatusHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.rightStatusHeaderLbl.text = @"TRẠNG THÁI HOOK & ĐỊA CHỈ";
-    self.rightStatusHeaderLbl.textColor = [UIColor colorWithRed:0.82 green:0.62 blue:1.0 alpha:1.0];
-    self.rightStatusHeaderLbl.font = [UIFont boldSystemFontOfSize:9.5];
-    [self.funcRightCol addSubview:self.rightStatusHeaderLbl];
+    self.radiusSlider = [[UISlider alloc] initWithFrame:CGRectZero];
+    self.radiusSlider.minimumValue = 25.0;
+    self.radiusSlider.maximumValue = 220.0;
+    self.radiusSlider.value = (float)g_circleRadius;
+    self.radiusSlider.minimumTrackTintColor = [UIColor colorWithRed:0.35 green:0.95 blue:0.55 alpha:1.0];
+    [self.radiusSlider addTarget:self action:@selector(onRadiusSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.modMiddleCard addSubview:self.radiusSlider];
 
-    self.rightStatusTextView = [[UITextView alloc] initWithFrame:CGRectZero];
-    self.rightStatusTextView.backgroundColor = [UIColor clearColor];
-    self.rightStatusTextView.editable = NO;
-    self.rightStatusTextView.selectable = YES;
-    self.rightStatusTextView.textContainerInset = UIEdgeInsetsMake(2, 2, 2, 2);
-    self.rightStatusTextView.textColor = [UIColor colorWithRed:0.88 green:0.85 blue:1.0 alpha:1.0];
-    self.rightStatusTextView.font = [UIFont monospacedSystemFontOfSize:8.5 weight:UIFontWeightRegular];
-    self.rightStatusTextView.text = g_hookStatusLog;
-    [self.funcRightCol addSubview:self.rightStatusTextView];
+    // Cột phải: RVA LOG (giống ảnh 3)
+    self.modRightCard = [[UIView alloc] initWithFrame:CGRectZero];
+    self.modRightCard.backgroundColor = cardBg;
+    self.modRightCard.layer.cornerRadius = 10.0;
+    [self.panel addSubview:self.modRightCard];
 
-    self.infoTextView = [[UITextView alloc] initWithFrame:CGRectZero];
-    self.infoTextView.backgroundColor = colBg;
-    self.infoTextView.layer.cornerRadius = 8.0;
-    self.infoTextView.editable = NO;
-    self.infoTextView.textColor = [UIColor whiteColor];
-    self.infoTextView.font = [UIFont systemFontOfSize:11];
-    self.infoTextView.hidden = YES;
-    NSString *ver = [[NSBundle mainBundle] infoDictionary][@"CFBundleShortVersionString"] ?: @"1.0";
-    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"unknown";
-    self.infoTextView.text = [NSString stringWithFormat:@"@Ipkill_21\nBundle: %@\nVersion: %@\nModule: %@ (Base: 0x%lx)",
-                              bid, ver, g_baseNameStr, (unsigned long)g_base];
-    [self.panel addSubview:self.infoTextView];
+    self.rvaHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.rvaHeaderLbl.text = @"RVA LOG";
+    self.rvaHeaderLbl.textColor = [UIColor colorWithRed:0.75 green:0.52 blue:1.0 alpha:1.0];
+    self.rvaHeaderLbl.font = [UIFont boldSystemFontOfSize:11.0];
+    [self.modRightCard addSubview:self.rvaHeaderLbl];
 
-    [self layoutInnerSubviews];
+    self.rvaLogView = [[UITextView alloc] initWithFrame:CGRectZero];
+    self.rvaLogView.backgroundColor = [UIColor clearColor];
+    self.rvaLogView.editable = NO;
+    self.rvaLogView.selectable = YES;
+    self.rvaLogView.textContainerInset = UIEdgeInsetsMake(0, 0, 0, 0);
+    self.rvaLogView.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    self.rvaLogView.font = [UIFont monospacedSystemFontOfSize:8.5 weight:UIFontWeightRegular];
+    self.rvaLogView.text = g_rvaLogText;
+    [self.modRightCard addSubview:self.rvaLogView];
+
+    // Vòng lặp cập nhật ESP thực tế theo từng khung hình
+    self.espLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayTick)];
+    self.espLink.preferredFramesPerSecond = 30;
+    [self.espLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+
+    [self layoutSubviewsOnly];
     self.win.hidden = NO;
 }
 
-- (void)syncFiveButtonsUI {
-    for (int i = 0; i < 5 && i < (int)self.fiveButtons.count; i++) {
-        IpkHookSlot *s = &g_hookSlots[i];
-        NSString *stateStr = s->enabled ? @"ON" : @"OFF";
-        UIButton *btn = self.fiveButtons[(NSUInteger)i];
-        [btn setTitle:[NSString stringWithFormat:@"%s [%@]", s->buttonTitle, stateStr]
-             forState:UIControlStateNormal];
-        if (s->enabled && s->hookedOk) {
-            btn.backgroundColor = [UIColor colorWithRed:0.12 green:0.42 blue:0.25 alpha:0.95];
-        } else if (s->enabled && !s->hookedOk) {
-            btn.backgroundColor = [UIColor colorWithRed:0.52 green:0.16 blue:0.20 alpha:0.95];
-        } else {
-            btn.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.24 alpha:0.95];
-        }
+- (void)onDisplayTick {
+    if (!g_espEnabled && !g_circleEnabled) return;
+    if (g_espEnabled) {
+        IpkUpdateLiveEspBoxes([self gameBounds].size);
     }
-    self.rightStatusTextView.text = g_hookStatusLog;
+    [self.overlayView setNeedsDisplay];
 }
 
-- (void)fiveFeatureTapped:(UIButton *)sender {
-    int idx = (int)(sender.tag - 500);
-    IpkApplyHookForSlot(idx);
-    [self syncFiveButtonsUI];
+- (void)onFeatureSwitchChanged:(UISwitch *)sender {
+    int idx = (int)(sender.tag - 300);
+    IpkToggleModSlot(idx, sender.isOn);
+    self.rvaLogView.text = g_rvaLogText;
 }
 
-- (void)hookAllTapped {
-    IpkHookAllFiveSlots();
-    [self syncFiveButtonsUI];
+- (void)onCircleSwitchChanged:(UISwitch *)sender {
+    g_circleEnabled = sender.isOn;
+    self.overlayView.hidden = (!g_espEnabled && !g_circleEnabled);
+    [self.overlayView setNeedsDisplay];
 }
 
-- (void)toggleCircle {
-    g_circleEnabled = !g_circleEnabled;
-    self.combatOverlay.hidden = (!g_circleEnabled && !g_espPlayerEnabled);
-    [self.circleToggleBtn setTitle:(g_circleEnabled ? @"Vòng tròn: ON" : @"Vòng tròn: OFF")
-                          forState:UIControlStateNormal];
-    self.circleToggleBtn.backgroundColor = g_circleEnabled
-        ? [UIColor colorWithRed:0.12 green:0.42 blue:0.25 alpha:0.95]
-        : [UIColor colorWithRed:0.15 green:0.14 blue:0.24 alpha:0.95];
-    [self.combatOverlay setNeedsDisplay];
-}
-
-- (void)circleSliderChanged:(UISlider *)slider {
+- (void)onRadiusSliderChanged:(UISlider *)slider {
     g_circleRadius = (CGFloat)slider.value;
-    self.circleRadiusLbl.text = [NSString stringWithFormat:@"R: %.0fpx", g_circleRadius];
+    self.radiusValLbl.text = [NSString stringWithFormat:@"R:%.0f", g_circleRadius];
     if (g_circleEnabled) {
-        self.combatOverlay.hidden = NO;
-        [self.combatOverlay setNeedsDisplay];
+        [self.overlayView setNeedsDisplay];
     }
 }
 
 - (void)toggleEsp {
-    g_espPlayerEnabled = !g_espPlayerEnabled;
-    self.combatOverlay.hidden = (!g_circleEnabled && !g_espPlayerEnabled);
-    if (g_espPlayerEnabled) {
-        IpkRefreshCombatActors([self gameBounds].size);
+    g_espEnabled = !g_espEnabled;
+    self.overlayView.hidden = (!g_espEnabled && !g_circleEnabled);
+    [self.espTopBtn setTitle:(g_espEnabled ? @"ESP: ON" : @"ESP: OFF") forState:UIControlStateNormal];
+    self.espTopBtn.backgroundColor = g_espEnabled
+        ? [UIColor colorWithRed:0.15 green:0.55 blue:0.32 alpha:1.0]
+        : [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
+    if (g_espEnabled) {
+        IpkInitIl2CppRuntime();
+        IpkRebuildRvaLog();
+        self.rvaLogView.text = g_rvaLogText;
+        IpkUpdateLiveEspBoxes([self gameBounds].size);
     }
-    [self.espBtn setTitle:(g_espPlayerEnabled ? @"ESP: ON" : @"ESP: OFF") forState:UIControlStateNormal];
-    self.espBtn.backgroundColor = g_espPlayerEnabled
-        ? [UIColor colorWithRed:0.12 green:0.42 blue:0.25 alpha:0.95]
-        : [UIColor colorWithRed:0.16 green:0.14 blue:0.25 alpha:0.95];
-    [self.combatOverlay setNeedsDisplay];
+    [self.overlayView setNeedsDisplay];
 }
 
-- (void)selectFuncTab {
-    self.funcLeftCol.hidden = NO;
-    self.funcRightCol.hidden = NO;
-    self.infoTextView.hidden = YES;
-    self.funcTabBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
-    self.infoTabBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.22 alpha:0.95];
-    [self layoutInnerSubviews];
+- (void)showHomeTab {
+    self.homeCard.hidden = NO;
+    self.modMiddleCard.hidden = YES;
+    self.modRightCard.hidden = YES;
+    self.homeNavBtn.backgroundColor = [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
+    self.modNavBtn.backgroundColor = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
 }
 
-- (void)selectInfoTab {
-    self.funcLeftCol.hidden = YES;
-    self.funcRightCol.hidden = YES;
-    self.infoTextView.hidden = NO;
-    self.infoTabBtn.backgroundColor = [UIColor colorWithRed:0.34 green:0.14 blue:0.62 alpha:0.95];
-    self.funcTabBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.14 blue:0.22 alpha:0.95];
-    [self layoutInnerSubviews];
+- (void)showModTab {
+    self.homeCard.hidden = YES;
+    self.modMiddleCard.hidden = NO;
+    self.modRightCard.hidden = NO;
+    self.modNavBtn.backgroundColor = [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
+    self.homeNavBtn.backgroundColor = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
+    self.rvaLogView.text = g_rvaLogText;
 }
 
 - (void)togglePanel {
     self.panel.hidden = !self.panel.hidden;
     if (!self.panel.hidden) {
-        [self positionPanelRelativeToFabInBounds:[self gameBounds]];
-        [self layoutInnerSubviews];
-        [self syncFiveButtonsUI];
+        [self positionPanelFollowingFab:[self gameBounds]];
+        [self layoutSubviewsOnly];
+        self.rvaLogView.text = g_rvaLogText;
     }
 }
 
@@ -997,27 +977,27 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
 - (void)dragFab:(UIPanGestureRecognizer *)pan {
     CGRect b = [self gameBounds];
     CGPoint d = [pan translationInView:self.win];
-    CGFloat nx = MIN(MAX(10.0, self.fabBtn.frame.origin.x + d.x), MAX(10.0, b.size.width - self.fabBtn.frame.size.width - 10.0));
-    CGFloat ny = MIN(MAX(36.0, self.fabBtn.frame.origin.y + d.y), MAX(36.0, b.size.height - self.fabBtn.frame.size.height - 16.0));
-    self.fabBtn.frame = CGRectMake(nx, ny, self.fabBtn.frame.size.width, self.fabBtn.frame.size.height);
+    CGFloat nx = MIN(MAX(10.0, self.fabBtn.frame.origin.x + d.x), MAX(10.0, b.size.width - 54.0));
+    CGFloat ny = MIN(MAX(36.0, self.fabBtn.frame.origin.y + d.y), MAX(36.0, b.size.height - 60.0));
+    self.fabBtn.frame = CGRectMake(nx, ny, 44, 44);
     [pan setTranslation:CGPointZero inView:self.win];
 
     if (!self.panel.hidden) {
-        [self positionPanelRelativeToFabInBounds:b];
-        [self layoutInnerSubviews];
+        [self positionPanelFollowingFab:b];
+        [self layoutSubviewsOnly];
     }
 }
 
 @end
 
 // ============================================================================
-// 6. KHỞI TẠO
+// 7. KHỞI TẠO
 // ============================================================================
 %ctor {
     @autoreleasepool {
         dispatch_async(dispatch_get_main_queue(), ^{
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [[IpkMenuController shared] setup];
+                [[IpkUIController shared] setup];
             });
         });
 
@@ -1026,7 +1006,7 @@ static void IpkRefreshCombatActors(CGSize viewSize) {
                                                         queue:[NSOperationQueue mainQueue]
                                                    usingBlock:^(NSNotification * _Nonnull note) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [[IpkMenuController shared] setup];
+                [[IpkUIController shared] setup];
             });
         }];
     }
