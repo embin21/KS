@@ -2,16 +2,19 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <mach-o/dyld.h>
+#import <mach/mach.h>
+#import <mach/mach_vm.h>
+#import <mach/vm_region.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <sys/utsname.h>
 #import <unistd.h>
 #import <string.h>
 #import <stdint.h>
+#import <stdbool.h>
 #import <stdarg.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
-#import <sys/syscall.h>
 
 #if defined(__has_include)
 #if __has_include(<substrate.h>)
@@ -37,10 +40,10 @@ static inline void Ipk_MSHookFunctionFallback(void *symbol, void *replace, void 
 #endif
 
 // ============================================================================
-// 0. BYPASS SHIELD — ẨN DYLIB / DEBUG / JB
+// 0. BYPASS SHIELD
 // ============================================================================
-static const char *kTargetDylibName = "KS.dylib"; // <-- ĐỔI theo tên file .dylib của Bin
-static const char *kTargetDylibAlt  = "Tweak.dylib";       // <-- Fallback
+static const char *kTargetDylibName = "UrbanBypass.dylib";
+static const char *kTargetDylibAlt  = "Tweak.dylib";
 
 static int (*orig_ptrace)(int, int, void *, int);
 static int hook_ptrace(int req, int pid, void *addr, int data) {
@@ -80,9 +83,7 @@ static NSArray *hook_windows(id self, SEL _cmd) {
     NSMutableArray *filtered = [NSMutableArray array];
     for (UIWindow *w in wins) {
         NSString *cls = NSStringFromClass([w class]);
-        if ([cls containsString:@"TransparentWindow"] || [cls containsString:@"Bypass"] || [cls containsString:@"Passthrough"]) {
-            continue;
-        }
+        if ([cls containsString:@"TransparentWindow"] || [cls containsString:@"Bypass"] || [cls containsString:@"Passthrough"]) continue;
         [filtered addObject:w];
     }
     return filtered;
@@ -119,17 +120,6 @@ static char* hook_strstr(const char *haystack, const char *needle) {
                    strstr(needle, "UrbanBypass") ||
                    strstr(needle, "Tweak.dylib"))) return NULL;
     return orig_strstr ? orig_strstr(haystack, needle) : NULL;
-}static int hook_syscall(int number, ...) {
-    if (number == 169) return 0; // SYS_csops
-    va_list args; va_start(args, number);
-    void *a1 = va_arg(args, void *); void *a2 = va_arg(args, void *);
-    void *a3 = va_arg(args, void *); void *a4 = va_arg(args, void *);
-    va_end(args);
-    // Gọi syscall qua dlsym để tránh deprecation warning
-    static int (*real_syscall)(int, ...) = NULL;
-    if (!real_syscall) real_syscall = (int (*)(int, ...))dlsym(RTLD_DEFAULT, "syscall");
-    if (real_syscall) return real_syscall(number, a1, a2, a3, a4);
-    return -1;
 }
 
 static void InstallUrbanBypass(void) {
@@ -147,10 +137,6 @@ static void InstallUrbanBypass(void) {
         SAFE_HOOK("access", hook_access, orig_access);
         SAFE_HOOK("csops", hook_csops, orig_csops);
         SAFE_HOOK("strstr", hook_strstr, orig_strstr);
-
-        void *sys_sym = dlsym(RTLD_DEFAULT, "syscall");
-        if (sys_sym) MSHookFunction(sys_sym, (void *)hook_syscall, NULL);
-
         Class appClass = objc_getClass("UIApplication");
         if (appClass) {
             Method m = class_getInstanceMethod(appClass, @selector(windows));
@@ -160,14 +146,13 @@ static void InstallUrbanBypass(void) {
 }
 
 // ============================================================================
-// 1. KIỂM TRA TRẠNG THÁI MÔI TRƯỜNG CHỈ ĐỌC (READ-ONLY TELEMETRY)
+// 1. TELEMETRY READ-ONLY
 // ============================================================================
 static uintptr_t g_imgBase = 0;
 static int32_t g_imgIdx = -1;
 static NSString *g_imgName = @"UnityFramework";
 static NSString *g_envSummary = @"";
 
-// [FIX] Loop NULL-terminated để vẫn tìm được UnityFramework khi count bị bypass giảm
 static uintptr_t IpkLocateMainImage(void) {
     for (int32_t i = 0; i < 4096; i++) {
         const char *name = _dyld_get_image_name((uint32_t)i);
@@ -195,18 +180,10 @@ static BOOL IpkHasTracedFlag(void) {
 }
 
 static int IpkCountKnownJailbreakPaths(void) {
-    const char *paths[] = {
-        "/Applications/Cydia.app",
-        "/Applications/Sileo.app",
-        "/Library/MobileSubstrate/MobileSubstrate.dylib",
-        "/usr/sbin/sshd",
-        "/private/var/lib/apt"
-    };
+    const char *paths[] = { "/Applications/Cydia.app", "/Applications/Sileo.app",
+        "/Library/MobileSubstrate/MobileSubstrate.dylib", "/usr/sbin/sshd", "/private/var/lib/apt" };
     int hits = 0;
-    for (int i = 0; i < 5; i++) {
-        struct stat st;
-        if (stat(paths[i], &st) == 0) hits++;
-    }
+    for (int i = 0; i < 5; i++) { struct stat st; if (stat(paths[i], &st) == 0) hits++; }
     return hits;
 }
 
@@ -214,38 +191,238 @@ static void IpkRefreshEnvReport(void) {
     uint32_t dylibs = _dyld_image_count();
     BOOL traced = IpkHasTracedFlag();
     int jbPaths = IpkCountKnownJailbreakPaths();
-
     g_envSummary = [NSString stringWithFormat:
-        @"Module: %@ (#%d) @ 0x%lx\n"
-        @"Dyld Images: %u\n"
-        @"P_TRACED: %@\n"
-        @"JB Path Hits: %d/5",
-        g_imgName, g_imgIdx, (unsigned long)g_imgBase,
-        dylibs,
-        traced ? @"YES" : @"NO",
-        jbPaths];
+        @"Module: %@ (#%d) @ 0x%lx\nDyld Images: %u\nP_TRACED: %@\nJB Path Hits: %d/5",
+        g_imgName, g_imgIdx, (unsigned long)g_imgBase, dylibs,
+        traced ? @"YES" : @"NO", jbPaths];
 }
 
 // ============================================================================
-// 2. ICON ĐẦU LÂU & ICON HOME
+// 2. IL2CPP RUNTIME SCANNER
+// ============================================================================
+typedef void* (*il2cpp_domain_get_t)(void);
+typedef void** (*il2cpp_domain_get_assemblies_t)(void *domain, size_t *size);
+typedef void* (*il2cpp_assembly_get_image_t)(void *assembly);
+typedef size_t (*il2cpp_image_get_class_count_t)(void *image);
+typedef void* (*il2cpp_image_get_class_t)(void *image, size_t index);
+typedef const char* (*il2cpp_class_get_name_t)(void *klass);
+typedef const char* (*il2cpp_class_get_namespace_t)(void *klass);
+typedef void* (*il2cpp_class_get_fields_t)(void *klass, void **iter);
+typedef const char* (*il2cpp_field_get_name_t)(void *field);
+typedef size_t (*il2cpp_field_get_offset_t)(void *field);
+typedef void* (*il2cpp_class_get_methods_t)(void *klass, void **iter);
+typedef const char* (*il2cpp_method_get_name_t)(void *method);
+
+static il2cpp_domain_get_t fn_domain_get = NULL;
+static il2cpp_domain_get_assemblies_t fn_domain_get_assemblies = NULL;
+static il2cpp_assembly_get_image_t fn_assembly_get_image = NULL;
+static il2cpp_image_get_class_count_t fn_image_get_class_count = NULL;
+static il2cpp_image_get_class_t fn_image_get_class = NULL;
+static il2cpp_class_get_name_t fn_class_get_name = NULL;
+static il2cpp_class_get_namespace_t fn_class_get_namespace = NULL;
+static il2cpp_class_get_fields_t fn_class_get_fields = NULL;
+static il2cpp_field_get_name_t fn_field_get_name = NULL;
+static il2cpp_field_get_offset_t fn_field_get_offset = NULL;
+static il2cpp_class_get_methods_t fn_class_get_methods = NULL;
+static il2cpp_method_get_name_t fn_method_get_name = NULL;
+
+static uintptr_t g_scanBase = 0;
+static int32_t g_scanBaseIdx = -1;
+static NSString *g_scanBaseName = @"UnityFramework";
+static BOOL g_scanDone = NO;
+static BOOL g_scanIl2CppOk = NO;
+static size_t g_scanAssmTotal = 0;
+static size_t g_scanClsTotal = 0;
+static NSMutableArray<NSString *> *g_scanEntries = nil;
+static NSString *g_scanOutputLog = @"";
+
+static BOOL IpkScanPtrSane(const void *p) {
+    uintptr_t v = (uintptr_t)p;
+    return (v >= 0x100000000ULL && v <= 0x2FFFFFFFFFULL && (v % 8 == 0));
+}
+
+static BOOL IpkScanAddrReadable(const void *addr, size_t len) {
+    if (!addr || len == 0) return NO;
+    mach_vm_address_t qAddr = (mach_vm_address_t)(uintptr_t)addr;
+    mach_vm_size_t qSize = 0;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    vm_region_basic_info_data_64_t info;
+    mach_port_t objName = MACH_PORT_NULL;
+    kern_return_t kr = mach_vm_region(mach_task_self(), &qAddr, &qSize, VM_REGION_BASIC_INFO_64,
+                                      (vm_region_info_t)&info, &count, &objName);
+    if (kr != KERN_SUCCESS) return NO;
+    uintptr_t s = (uintptr_t)addr;
+    uintptr_t e = s + len;
+    return (s >= (uintptr_t)qAddr && e <= (uintptr_t)qAddr + (uintptr_t)qSize &&
+            (info.protection & VM_PROT_READ) != 0);
+}
+
+static uintptr_t IpkScanFindBase(void) {
+    for (int32_t i = 0; i < 4096; i++) {
+        const char *name = _dyld_get_image_name((uint32_t)i);
+        if (!name) break;
+        if (strstr(name, "UnityFramework")) {
+            g_scanBaseIdx = i;
+            g_scanBaseName = @"UnityFramework";
+            return (uintptr_t)_dyld_get_image_header((uint32_t)i);
+        }
+    }
+    g_scanBaseIdx = 0;
+    g_scanBaseName = @"MainBinary";
+    return (uintptr_t)_dyld_get_image_header(0);
+}
+
+static BOOL IpkScanMatchClass(const char *cname) {
+    if (!cname || cname[0] == '\0') return NO;
+    const char *keys[] = { "AimAssist", "AutoAim", "Bullet", "Projectile", "Tracer",
+        "GameCamera", "ViewMatrix", "ProjectionMatrix", "Bounds", "OutlineRenderView", "LineRenderer" };
+    for (int i = 0; i < 11; i++) if (strcasestr(cname, keys[i])) return YES;
+    return NO;
+}
+
+static BOOL IpkScanMatchField(const char *fname) {
+    if (!fname || fname[0] == '\0') return NO;
+    const char *keys[] = { "AutoAimRect", "AutoAimEnableVertical",
+        "AutoAimInAdsCenterX", "AutoAimInAdsCenterY", "AutoAimInAdsSpeedPerSec",
+        "viewMatrix", "ViewMatrix", "projectionMatrix",
+        "m_WorldToCameraMatrix", "m_StereoViewMatrix", "TargetBounds" };
+    for (int i = 0; i < 11; i++) if (strcasestr(fname, keys[i])) return YES;
+    return NO;
+}
+
+static BOOL IpkScanMatchMethod(const char *mname) {
+    if (!mname || mname[0] == '\0') return NO;
+    const char *keys[] = { "ApplyAutoAimIfNeeded", "GetAimAssistCorrectionDegrees",
+        "GetAimAssistInfluenceDegrees", "GetAutoAimCorrectionDegrees",
+        "ResolveAutoAimEnabled", "IsAimAssistEnabled", "IsAutoAimEnabled",
+        "BuildProjectile", "BuildProjectiles", "SpawnProjectiles",
+        "InterpolateProjectiles", "HandleProjectileHits",
+        "TryGetBulletSurfacePenetration", "CalculatePenetration",
+        "GetMatricesAndCameraPosition", "SetViewMatrix",
+        "GetUnityProjectionMatrix", "GetGPUProjectionMatrix",
+        "BoundsFromTransform", "GetBoundsRect", "ShowOutline",
+        "InitializeLineRenderer", "UpdateLineRenderer", "DrawLine" };
+    for (int i = 0; i < 24; i++) if (strcasestr(mname, keys[i])) return YES;
+    return NO;
+}
+
+static void IpkExecuteReadOnlyScan(void) {
+    if (g_scanBase == 0) g_scanBase = IpkScanFindBase();
+    if (!g_scanEntries) g_scanEntries = [NSMutableArray array];
+    [g_scanEntries removeAllObjects];
+    g_scanAssmTotal = 0; g_scanClsTotal = 0;
+
+    fn_domain_get = (il2cpp_domain_get_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    fn_domain_get_assemblies = (il2cpp_domain_get_assemblies_t)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+    fn_assembly_get_image = (il2cpp_assembly_get_image_t)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+    fn_image_get_class_count = (il2cpp_image_get_class_count_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
+    fn_image_get_class = (il2cpp_image_get_class_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+    fn_class_get_name = (il2cpp_class_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
+    fn_class_get_namespace = (il2cpp_class_get_namespace_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
+    fn_class_get_fields = (il2cpp_class_get_fields_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
+    fn_field_get_name = (il2cpp_field_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
+    fn_field_get_offset = (il2cpp_field_get_offset_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
+    fn_class_get_methods = (il2cpp_class_get_methods_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_methods");
+    fn_method_get_name = (il2cpp_method_get_name_t)dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
+
+    g_scanIl2CppOk = (fn_domain_get && fn_domain_get_assemblies && fn_assembly_get_image &&
+                     fn_image_get_class_count && fn_image_get_class && fn_class_get_name);
+
+    if (!g_scanIl2CppOk) {
+        [g_scanEntries addObject:@"IL2CPP metadata API unavailable"];
+        g_scanDone = YES;
+        return;
+    }
+
+    void *domain = fn_domain_get();
+    size_t aCount = 0;
+    void **assemblies = IpkScanPtrSane(domain) ? fn_domain_get_assemblies(domain, &aCount) : NULL;
+    g_scanAssmTotal = aCount;
+
+    for (size_t a = 0; a < aCount && assemblies; a++) {
+        void *img = fn_assembly_get_image(assemblies[a]);
+        if (!IpkScanPtrSane(img)) continue;
+        size_t cCount = fn_image_get_class_count(img);
+        size_t limit = MIN(cCount, (size_t)3500);
+        for (size_t i = 0; i < limit; i++) {
+            void *klass = fn_image_get_class(img, i);
+            if (!IpkScanPtrSane(klass)) continue;
+            const char *cname = fn_class_get_name(klass);
+            if (!cname || !IpkScanAddrReadable(cname, 4)) continue;
+            g_scanClsTotal++;
+
+            if (IpkScanMatchClass(cname) && g_scanEntries.count < 24) {
+                const char *ns = (fn_class_get_namespace && IpkScanPtrSane(fn_class_get_namespace))
+                    ? fn_class_get_namespace(klass) : "";
+                if (ns && IpkScanAddrReadable(ns, 1) && ns[0] != '\0') {
+                    [g_scanEntries addObject:[NSString stringWithFormat:@"Cls %s.%s", ns, cname]];
+                } else {
+                    [g_scanEntries addObject:[NSString stringWithFormat:@"Cls %s", cname]];
+                }
+            }
+
+            if (fn_class_get_fields && fn_field_get_name && fn_field_get_offset && g_scanEntries.count < 24) {
+                void *iter = NULL, *field = NULL; int fCount = 0;
+                while ((field = fn_class_get_fields(klass, &iter)) != NULL && fCount < 3) {
+                    const char *fname = fn_field_get_name(field);
+                    if (!fname || !IpkScanAddrReadable(fname, 2) || !IpkScanMatchField(fname)) continue;
+                    size_t off = fn_field_get_offset(field);
+                    if (off >= 0x8 && off <= 0x2000) {
+                        [g_scanEntries addObject:[NSString stringWithFormat:@"%s.%s (+0x%zx)", cname, fname, off]];
+                        fCount++;
+                        if (g_scanEntries.count >= 24) break;
+                    }
+                }
+            }
+
+            if (fn_class_get_methods && fn_method_get_name && g_scanEntries.count < 24) {
+                void *mIter = NULL, *method = NULL; int mCount = 0;
+                while ((method = fn_class_get_methods(klass, &mIter)) != NULL && mCount < 3) {
+                    const char *mname = fn_method_get_name(method);
+                    if (!mname || !IpkScanAddrReadable(mname, 2) || !IpkScanMatchMethod(mname)) continue;
+                    uintptr_t mPtr = (IpkScanPtrSane(method) && IpkScanAddrReadable(method, sizeof(uintptr_t)))
+                        ? *(uintptr_t *)method : 0;
+                    uint64_t rva = (mPtr > g_scanBase) ? (uint64_t)(mPtr - g_scanBase) : 0;
+                    [g_scanEntries addObject:[NSString stringWithFormat:@"%s::%s (0x%llx)", cname, mname, (unsigned long long)rva]];
+                    mCount++;
+                    if (g_scanEntries.count >= 24) break;
+                }
+            }
+            if (g_scanEntries.count >= 24) break;
+        }
+        if (g_scanEntries.count >= 24) break;
+    }
+
+    if (g_scanEntries.count == 0) [g_scanEntries addObject:@"No matching aim/bullet/camera items"];
+    g_scanDone = YES;
+}
+
+static NSString *IpkFormatScanLog(void) {
+    if (!g_scanDone) IpkExecuteReadOnlyScan();
+    NSMutableString *sb = [NSMutableString string];
+    [sb appendFormat:@"Mod: %@ (#%d) @ 0x%lx\n", g_scanBaseName, g_scanBaseIdx, (unsigned long)g_scanBase];
+    [sb appendFormat:@"IL2CPP:%@ | Assm:%zu Cls:%zu\n",
+     g_scanIl2CppOk ? @"OK" : @"N/A", g_scanAssmTotal, g_scanClsTotal];
+    [sb appendString:@"--- RUNTIME SCAN LOG ---\n"];
+    for (NSString *line in g_scanEntries) [sb appendFormat:@"• %@\n", line];
+    g_scanOutputLog = [sb copy];
+    return g_scanOutputLog;
+}
+
+// ============================================================================
+// 3. ICONS
 // ============================================================================
 static UIImage *IpkMakeSkullIcon(void) {
     CGSize sz = CGSizeMake(34, 34);
     UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-
     UIBezierPath *bg = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(2, 2, 30, 30)];
     CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.12 green:0.08 blue:0.22 alpha:0.96].CGColor);
     [bg fill];
     CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0].CGColor);
     CGContextSetLineWidth(ctx, 1.5);
     [bg stroke];
-
-    UIBezierPath *skull = [UIBezierPath bezierPathWithArcCenter:CGPointMake(17, 14.5)
-                                                          radius:8.0
-                                                      startAngle:M_PI * 0.85
-                                                        endAngle:M_PI * 2.15
-                                                       clockwise:YES];
+    UIBezierPath *skull = [UIBezierPath bezierPathWithArcCenter:CGPointMake(17, 14.5) radius:8.0 startAngle:M_PI * 0.85 endAngle:M_PI * 2.15 clockwise:YES];
     [skull addLineToPoint:CGPointMake(22.2, 21.5)];
     [skull addLineToPoint:CGPointMake(19.5, 22.5)];
     [skull addLineToPoint:CGPointMake(19.5, 26.5)];
@@ -255,11 +432,9 @@ static UIImage *IpkMakeSkullIcon(void) {
     [skull closePath];
     CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.94 green:0.92 blue:1.0 alpha:1.0].CGColor);
     [skull fill];
-
     CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.12 green:0.08 blue:0.22 alpha:1.0].CGColor);
     CGContextFillEllipseInRect(ctx, CGRectMake(11.8, 13.0, 4.0, 4.5));
     CGContextFillEllipseInRect(ctx, CGRectMake(18.2, 13.0, 4.0, 4.5));
-
     UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
@@ -269,7 +444,6 @@ static UIImage *IpkMakeHomeIcon(void) {
     CGSize sz = CGSizeMake(24, 24);
     UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-
     UIBezierPath *house = [UIBezierPath bezierPath];
     [house moveToPoint:CGPointMake(12, 3)];
     [house addLineToPoint:CGPointMake(21, 11)];
@@ -285,14 +459,13 @@ static UIImage *IpkMakeHomeIcon(void) {
     [house closePath];
     CGContextSetFillColorWithColor(ctx, [UIColor colorWithRed:0.48 green:0.25 blue:0.85 alpha:1.0].CGColor);
     [house fill];
-
     UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
 // ============================================================================
-// 3. GIAO DIỆN MENU
+// 4. UI
 // ============================================================================
 @class IpkEnvMenuController;
 
@@ -313,25 +486,25 @@ static UIImage *IpkMakeHomeIcon(void) {
 @property (nonatomic, strong) IpkTransparentWindow *win;
 @property (nonatomic, strong) CADisplayLink *link;
 @property (nonatomic, assign) CFTimeInterval lastUpdate;
-
 @property (nonatomic, strong) UIButton *fabBtn;
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UILabel *brandLbl;
 @property (nonatomic, strong) UILabel *titleLbl;
 @property (nonatomic, strong) UIButton *closeBtn;
 @property (nonatomic, strong) UIView *divider;
-
 @property (nonatomic, strong) UIView *sidebar;
 @property (nonatomic, strong) UIButton *homeBtn;
 @property (nonatomic, strong) UIButton *checkTabBtn;
-
+@property (nonatomic, strong) UIButton *scanTabBtn;
 @property (nonatomic, strong) UIView *homeCard;
 @property (nonatomic, strong) UILabel *homeLbl;
-
 @property (nonatomic, strong) UIView *logCard;
 @property (nonatomic, strong) UILabel *logHeaderLbl;
 @property (nonatomic, strong) UITextView *logView;
-
+@property (nonatomic, strong) UIView *scanCard;
+@property (nonatomic, strong) UILabel *scanHeaderLbl;
+@property (nonatomic, strong) UITextView *scanView;
+@property (nonatomic, strong) UIButton *rescanBtn;
 + (instancetype)shared;
 - (UIWindowScene *)activeScene;
 - (void)setup;
@@ -351,10 +524,7 @@ static UIImage *IpkMakeHomeIcon(void) {
     UIWindowScene *sc = [[IpkEnvMenuController shared] activeScene];
     return (sc && sc.interfaceOrientation != UIInterfaceOrientationUnknown) ? sc.interfaceOrientation : UIInterfaceOrientationPortrait;
 }
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    if (self.onLayout) self.onLayout();
-}
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; if (self.onLayout) self.onLayout(); }
 @end
 
 @implementation IpkEnvMenuController
@@ -388,11 +558,9 @@ static UIImage *IpkMakeHomeIcon(void) {
     CGRect b = [self boundsNow];
     self.win.frame = b;
     self.win.rootViewController.view.frame = b;
-
     CGFloat fx = MIN(MAX(12.0, self.fabBtn.frame.origin.x), MAX(12.0, b.size.width - 56.0));
     CGFloat fy = MIN(MAX(42.0, self.fabBtn.frame.origin.y), MAX(42.0, b.size.height - 64.0));
     self.fabBtn.frame = CGRectMake(fx, fy, 44, 44);
-
     BOOL portrait = (b.size.height >= b.size.width);
     CGFloat pad = 12.0;
     if (portrait) {
@@ -412,7 +580,6 @@ static UIImage *IpkMakeHomeIcon(void) {
         CGFloat py = MIN(MAX(16.0, self.fabBtn.frame.origin.y - 16.0), MAX(16.0, b.size.height - ph - 16.0));
         self.panel.frame = CGRectMake(px, py, pw, ph);
     }
-
     CGFloat pw = self.panel.frame.size.width;
     CGFloat ph = self.panel.frame.size.height;
     self.brandLbl.frame = CGRectMake(12, 9, 92, 22);
@@ -425,8 +592,9 @@ static UIImage *IpkMakeHomeIcon(void) {
     CGFloat sideW = (pw < 330.0) ? 54.0 : 64.0;
 
     self.sidebar.frame = CGRectMake(10, bodyY, sideW, bodyH);
-    self.homeBtn.frame = CGRectMake(6, 8, sideW - 12, 38);
-    self.checkTabBtn.frame = CGRectMake(6, 52, sideW - 12, 38);
+    self.homeBtn.frame = CGRectMake(6, 6, sideW - 12, 34);
+    self.checkTabBtn.frame = CGRectMake(6, 44, sideW - 12, 34);
+    self.scanTabBtn.frame = CGRectMake(6, 82, sideW - 12, 34);
 
     CGFloat cx = 10.0 + sideW + 8.0;
     CGFloat cw = MAX(120.0, pw - cx - 10.0);
@@ -437,13 +605,20 @@ static UIImage *IpkMakeHomeIcon(void) {
     self.logCard.frame = CGRectMake(cx, bodyY, cw, bodyH);
     self.logHeaderLbl.frame = CGRectMake(10, 6, cw - 20, 18);
     self.logView.frame = CGRectMake(8, 26, cw - 16, MAX(40.0, bodyH - 34.0));
+
+    self.scanCard.frame = CGRectMake(cx, bodyY, cw, bodyH);
+    self.scanHeaderLbl.frame = CGRectMake(10, 6, cw - 80, 18);
+    self.rescanBtn.frame = CGRectMake(cw - 70, 4, 62, 22);
+    self.scanView.frame = CGRectMake(8, 30, cw - 16, MAX(40.0, bodyH - 38.0));
 }
 
 - (void)setup {
     if (self.win) { [self layoutMenu]; self.win.hidden = NO; return; }
-
     g_imgBase = IpkLocateMainImage();
     IpkRefreshEnvReport();
+    g_scanBase = g_imgBase;
+    g_scanBaseIdx = g_imgIdx;
+    g_scanBaseName = g_imgName;
 
     CGRect b = [self boundsNow];
     UIWindowScene *sc = [self activeScene];
@@ -463,6 +638,7 @@ static UIImage *IpkMakeHomeIcon(void) {
     UIColor *panelBg = [UIColor colorWithRed:0.06 green:0.06 blue:0.09 alpha:0.96];
     UIColor *cardBg  = [UIColor colorWithRed:0.10 green:0.09 blue:0.16 alpha:0.90];
     UIColor *violet  = [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
+    UIColor *darkBg  = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
     UIColor *borderV = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:1.0];
 
     self.fabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -520,20 +696,29 @@ static UIImage *IpkMakeHomeIcon(void) {
     [self.panel addSubview:self.sidebar];
 
     self.homeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.homeBtn.backgroundColor = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
+    self.homeBtn.backgroundColor = darkBg;
     self.homeBtn.layer.cornerRadius = 8.0;
     [self.homeBtn setImage:IpkMakeHomeIcon() forState:UIControlStateNormal];
     [self.homeBtn addTarget:self action:@selector(showHome) forControlEvents:UIControlEventTouchUpInside];
     [self.sidebar addSubview:self.homeBtn];
 
     self.checkTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.checkTabBtn.backgroundColor = violet;
+    self.checkTabBtn.backgroundColor = darkBg;
     self.checkTabBtn.layer.cornerRadius = 8.0;
     [self.checkTabBtn setTitle:@"INFO" forState:UIControlStateNormal];
     [self.checkTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.checkTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
+    self.checkTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
     [self.checkTabBtn addTarget:self action:@selector(showCheck) forControlEvents:UIControlEventTouchUpInside];
     [self.sidebar addSubview:self.checkTabBtn];
+
+    self.scanTabBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.scanTabBtn.backgroundColor = darkBg;
+    self.scanTabBtn.layer.cornerRadius = 8.0;
+    [self.scanTabBtn setTitle:@"SCAN" forState:UIControlStateNormal];
+    [self.scanTabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.scanTabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0];
+    [self.scanTabBtn addTarget:self action:@selector(showScan) forControlEvents:UIControlEventTouchUpInside];
+    [self.sidebar addSubview:self.scanTabBtn];
 
     self.homeCard = [[UIView alloc] initWithFrame:CGRectZero];
     self.homeCard.backgroundColor = cardBg;
@@ -545,8 +730,7 @@ static UIImage *IpkMakeHomeIcon(void) {
     self.homeLbl.numberOfLines = 0;
     self.homeLbl.textColor = [UIColor whiteColor];
     self.homeLbl.font = [UIFont systemFontOfSize:11.0];
-    struct utsname sysInfo;
-    uname(&sysInfo);
+    struct utsname sysInfo; uname(&sysInfo);
     NSString *machine = [NSString stringWithCString:sysInfo.machine encoding:NSUTF8StringEncoding] ?: @"iOS";
     NSString *osVer = [[UIDevice currentDevice] systemVersion] ?: @"";
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"unknown";
@@ -558,6 +742,7 @@ static UIImage *IpkMakeHomeIcon(void) {
     self.logCard = [[UIView alloc] initWithFrame:CGRectZero];
     self.logCard.backgroundColor = cardBg;
     self.logCard.layer.cornerRadius = 10.0;
+    self.logCard.hidden = YES;
     [self.panel addSubview:self.logCard];
 
     self.logHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -568,13 +753,42 @@ static UIImage *IpkMakeHomeIcon(void) {
 
     self.logView = [[UITextView alloc] initWithFrame:CGRectZero];
     self.logView.backgroundColor = [UIColor clearColor];
-    self.logView.editable = NO;
-    self.logView.selectable = YES;
+    self.logView.editable = NO; self.logView.selectable = YES;
     self.logView.textContainerInset = UIEdgeInsetsMake(0, 0, 0, 0);
     self.logView.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
     self.logView.font = [UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightRegular];
     self.logView.text = g_envSummary;
     [self.logCard addSubview:self.logView];
+
+    self.scanCard = [[UIView alloc] initWithFrame:CGRectZero];
+    self.scanCard.backgroundColor = cardBg;
+    self.scanCard.layer.cornerRadius = 10.0;
+    self.scanCard.hidden = YES;
+    [self.panel addSubview:self.scanCard];
+
+    self.scanHeaderLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.scanHeaderLbl.text = @"IL2CPP RUNTIME SCAN";
+    self.scanHeaderLbl.textColor = [UIColor colorWithRed:0.75 green:0.52 blue:1.0 alpha:1.0];
+    self.scanHeaderLbl.font = [UIFont boldSystemFontOfSize:10.5];
+    [self.scanCard addSubview:self.scanHeaderLbl];
+
+    self.rescanBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.rescanBtn.backgroundColor = violet;
+    self.rescanBtn.layer.cornerRadius = 5.0;
+    [self.rescanBtn setTitle:@"RESCAN" forState:UIControlStateNormal];
+    [self.rescanBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.rescanBtn.titleLabel.font = [UIFont boldSystemFontOfSize:9.0];
+    [self.rescanBtn addTarget:self action:@selector(triggerRescan) forControlEvents:UIControlEventTouchUpInside];
+    [self.scanCard addSubview:self.rescanBtn];
+
+    self.scanView = [[UITextView alloc] initWithFrame:CGRectZero];
+    self.scanView.backgroundColor = [UIColor clearColor];
+    self.scanView.editable = NO; self.scanView.selectable = YES;
+    self.scanView.textContainerInset = UIEdgeInsetsMake(0, 0, 0, 0);
+    self.scanView.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    self.scanView.font = [UIFont monospacedSystemFontOfSize:8.5 weight:UIFontWeightRegular];
+    self.scanView.text = @"Tap SCAN to start IL2CPP scan...";
+    [self.scanCard addSubview:self.scanView];
 
     self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(onTick)];
     self.link.preferredFramesPerSecond = 30;
@@ -589,27 +803,51 @@ static UIImage *IpkMakeHomeIcon(void) {
     if ((now - self.lastUpdate) >= 2.0) {
         self.lastUpdate = now;
         IpkRefreshEnvReport();
-        if (!self.panel.hidden) self.logView.text = g_envSummary;
+        if (!self.panel.hidden && !self.logCard.hidden) self.logView.text = g_envSummary;
     }
 }
 
+- (void)setTabHighlight:(UIButton *)active all:(NSArray<UIButton *> *)all {
+    for (UIButton *b in all) b.backgroundColor = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
+    active.backgroundColor = [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
+}
+
 - (void)showHome {
-    self.homeCard.hidden = NO; self.logCard.hidden = YES;
-    self.homeBtn.backgroundColor = [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
-    self.checkTabBtn.backgroundColor = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
+    self.homeCard.hidden = NO; self.logCard.hidden = YES; self.scanCard.hidden = YES;
+    [self setTabHighlight:self.homeBtn all:@[self.homeBtn, self.checkTabBtn, self.scanTabBtn]];
 }
 
 - (void)showCheck {
-    self.homeCard.hidden = YES; self.logCard.hidden = NO;
-    self.checkTabBtn.backgroundColor = [UIColor colorWithRed:0.46 green:0.20 blue:0.84 alpha:1.0];
-    self.homeBtn.backgroundColor = [UIColor colorWithRed:0.13 green:0.12 blue:0.20 alpha:0.95];
+    self.homeCard.hidden = YES; self.logCard.hidden = NO; self.scanCard.hidden = YES;
+    [self setTabHighlight:self.checkTabBtn all:@[self.homeBtn, self.checkTabBtn, self.scanTabBtn]];
     IpkRefreshEnvReport();
     self.logView.text = g_envSummary;
 }
 
+- (void)showScan {
+    self.homeCard.hidden = YES; self.logCard.hidden = YES; self.scanCard.hidden = NO;
+    [self setTabHighlight:self.scanTabBtn all:@[self.homeBtn, self.checkTabBtn, self.scanTabBtn]];
+    if (!g_scanDone) [self triggerRescan];
+    else self.scanView.text = g_scanOutputLog;
+}
+
+- (void)triggerRescan {
+    self.scanView.text = @"Scanning IL2CPP classes, methods, fields...";
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        g_scanDone = NO;
+        g_scanEntries = nil;
+        NSString *log = IpkFormatScanLog();
+        dispatch_async(dispatch_get_main_queue(), ^{ self.scanView.text = log; });
+    });
+}
+
 - (void)togglePanel {
     self.panel.hidden = !self.panel.hidden;
-    if (!self.panel.hidden) { [self layoutMenu]; IpkRefreshEnvReport(); self.logView.text = g_envSummary; }
+    if (!self.panel.hidden) {
+        [self layoutMenu];
+        IpkRefreshEnvReport();
+        if (!self.logCard.hidden) self.logView.text = g_envSummary;
+    }
 }
 
 - (void)closePanel { self.panel.hidden = YES; }
@@ -626,22 +864,18 @@ static UIImage *IpkMakeHomeIcon(void) {
 @end
 
 // ============================================================================
-// 4. KHỞI TẠO
+// 5. KHỞI TẠO
 // ============================================================================
 %ctor {
     @autoreleasepool {
-        // [BYPASS] Cài đặt bypass shield trước tiên
         InstallUrbanBypass();
-
         dispatch_async(dispatch_get_main_queue(), ^{
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [[IpkEnvMenuController shared] setup];
             });
         });
-
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                       object:nil
-                                                        queue:[NSOperationQueue mainQueue]
+                                                       object:nil queue:[NSOperationQueue mainQueue]
                                                    usingBlock:^(NSNotification * _Nonnull note) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [[IpkEnvMenuController shared] setup];
