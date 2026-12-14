@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import <mach/mach.h>
 #import <mach/vm_region.h>
 #import <sys/sysctl.h>
@@ -304,6 +305,7 @@ static BOOL IpkScanMatchMethod(const char *mname) {
     for (int i = 0; i < 24; i++) if (strcasestr(mname, keys[i])) return YES;
     return NO;
 }
+
 static void *IpkResolveSymbolAcrossImages(const char *symName) {
     if (!symName || symName[0] == '\0') return NULL;
 
@@ -345,7 +347,6 @@ static void IpkFallbackScanReadableStrings(uintptr_t baseAddr,
             struct segment_command_64 *seg = (struct segment_command_64 *)cmdPtr;
             struct section_64 *sec = (struct section_64 *)(seg + 1);
             for (uint32_t s = 0; s < seg->nsects && outEntries.count < maxItems; s++) {
-                // CHỈ quét __cstring — an toàn, mọi string null-terminated
                 if (strcmp(sec[s].sectname, "__cstring") != 0) continue;
 
                 uintptr_t secStart = (uintptr_t)(baseAddr + sec[s].addr - seg->vmaddr);
@@ -457,7 +458,6 @@ static void IpkExecuteReadOnlyScan(void) {
         }
     }
 
-    // Always run string fallback nếu còn budget (bổ sung cho IL2CPP scan)
     if (g_scanEntries.count < 24) {
         IpkFallbackScanReadableStrings(g_scanBase, g_scanEntries, 24);
     }
@@ -465,68 +465,6 @@ static void IpkExecuteReadOnlyScan(void) {
     if (g_scanEntries.count == 0) {
         [g_scanEntries addObject:@"No matching aim/bullet/camera items"];
     }
-    g_scanDone = YES;
-}
-
-    void *domain = fn_domain_get();
-    size_t aCount = 0;
-    void **assemblies = IpkScanPtrSane(domain) ? fn_domain_get_assemblies(domain, &aCount) : NULL;
-    g_scanAssmTotal = aCount;
-
-    for (size_t a = 0; a < aCount && assemblies; a++) {
-        void *img = fn_assembly_get_image(assemblies[a]);
-        if (!IpkScanPtrSane(img)) continue;
-        size_t cCount = fn_image_get_class_count(img);
-        size_t limit = MIN(cCount, (size_t)3500);
-        for (size_t i = 0; i < limit; i++) {
-            void *klass = fn_image_get_class(img, i);
-            if (!IpkScanPtrSane(klass)) continue;
-            const char *cname = fn_class_get_name(klass);
-            if (!cname || !IpkScanAddrReadable(cname, 4)) continue;
-            g_scanClsTotal++;
-
-            if (IpkScanMatchClass(cname) && g_scanEntries.count < 24) {
-           const char *ns = fn_class_get_namespace ? fn_class_get_namespace(klass) : "";
-                if (ns && IpkScanAddrReadable(ns, 1) && ns[0] != '\0') {
-                    [g_scanEntries addObject:[NSString stringWithFormat:@"Cls %s.%s", ns, cname]];
-                } else {
-                    [g_scanEntries addObject:[NSString stringWithFormat:@"Cls %s", cname]];
-                }
-            }
-
-            if (fn_class_get_fields && fn_field_get_name && fn_field_get_offset && g_scanEntries.count < 24) {
-                void *iter = NULL, *field = NULL; int fCount = 0;
-                while ((field = fn_class_get_fields(klass, &iter)) != NULL && fCount < 3) {
-                    const char *fname = fn_field_get_name(field);
-                    if (!fname || !IpkScanAddrReadable(fname, 2) || !IpkScanMatchField(fname)) continue;
-                    size_t off = fn_field_get_offset(field);
-                    if (off >= 0x8 && off <= 0x2000) {
-                        [g_scanEntries addObject:[NSString stringWithFormat:@"%s.%s (+0x%zx)", cname, fname, off]];
-                        fCount++;
-                        if (g_scanEntries.count >= 24) break;
-                    }
-                }
-            }
-
-            if (fn_class_get_methods && fn_method_get_name && g_scanEntries.count < 24) {
-                void *mIter = NULL, *method = NULL; int mCount = 0;
-                while ((method = fn_class_get_methods(klass, &mIter)) != NULL && mCount < 3) {
-                    const char *mname = fn_method_get_name(method);
-                    if (!mname || !IpkScanAddrReadable(mname, 2) || !IpkScanMatchMethod(mname)) continue;
-                    uintptr_t mPtr = (IpkScanPtrSane(method) && IpkScanAddrReadable(method, sizeof(uintptr_t)))
-                        ? *(uintptr_t *)method : 0;
-                    uint64_t rva = (mPtr > g_scanBase) ? (uint64_t)(mPtr - g_scanBase) : 0;
-                    [g_scanEntries addObject:[NSString stringWithFormat:@"%s::%s (0x%llx)", cname, mname, (unsigned long long)rva]];
-                    mCount++;
-                    if (g_scanEntries.count >= 24) break;
-                }
-            }
-            if (g_scanEntries.count >= 24) break;
-        }
-        if (g_scanEntries.count >= 24) break;
-    }
-
-    if (g_scanEntries.count == 0) [g_scanEntries addObject:@"No matching aim/bullet/camera items"];
     g_scanDone = YES;
 }
 
