@@ -14,6 +14,7 @@
 #import <stdint.h>
 #import <stdbool.h>
 #import <stdarg.h>
+#import <math.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
 
@@ -76,6 +77,9 @@ static const IpkRvaEntry kUrbanHeatRvas[] = {
     { "Camera.get_projectionMatrix",         0x8474C20ULL, "CAM" },
     { "Camera.WorldToScreenPoint",           0x8475248ULL, "ESP" },
     { "TransformToScreen",                   0x7153C4CULL, "ESP" },
+    { "SetPositionAndRotation",              0x7153E8CULL, "CAM" },
+    { "Transform.get_position",              0x84E18DCULL, "ESP" },
+    { "Transform.LookAt",                    0x84E3538ULL, "AIM" },
     { "RenderWorld.DistanceToCamera",        0x71C10F8ULL, "ESP" },
     { "RenderEntity.get_Position",           0x71BD1A8ULL, "ESP" },
     { "RenderEntity.get_Bounds",             0x71BED70ULL, "ESP" },
@@ -98,7 +102,7 @@ static BOOL g_optAimSpread    = NO;
 static BOOL g_optCamIpad      = NO;
 static BOOL g_optCamFov       = NO;
 static BOOL g_optCfgEnemyOnly = YES;
-static float g_fovValueDeg    = 80.0f;
+static float g_fovValueDeg    = 85.0f;
 static NSString *g_cfgStatus  = @"Sẵn sàng";
 
 static volatile uintptr_t g_livePlayerCollection = 0;
@@ -110,6 +114,7 @@ static volatile uint64_t  g_updTickCount       = 0;
 static volatile uint64_t  g_ctorHitCount       = 0;
 static volatile uint64_t  g_heapHitCount       = 0;
 static volatile uint64_t  g_w2sCallCount       = 0;
+static volatile uint64_t  g_writeHitCount      = 0;
 static volatile BOOL      g_hooksInstalled     = NO;
 
 static NSString *const kPrefEspLine      = @"ipk.uh.esp.line";
@@ -127,9 +132,9 @@ static BOOL IpkIsValidHeapPtr(uintptr_t p) {
     return (p >= 0x100000000ULL && p <= 0x2FFFFFFFFFULL && ((p & 0x7ULL) == 0));
 }
 
-static BOOL IpkAddrReadable(const void *addr, size_t len) {
-    if (!addr || len == 0) return NO;
-    vm_address_t qAddr = (vm_address_t)(uintptr_t)addr;
+static BOOL IpkQueryRegion(uintptr_t addr, size_t len, vm_address_t *outStart, vm_size_t *outSize, vm_prot_t *outProt) {
+    if (addr == 0 || len == 0) return NO;
+    vm_address_t qAddr = (vm_address_t)addr;
     vm_size_t qSize = 0;
     mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
     vm_region_basic_info_data_64_t info;
@@ -137,15 +142,49 @@ static BOOL IpkAddrReadable(const void *addr, size_t len) {
     kern_return_t kr = vm_region_64(mach_task_self(), &qAddr, &qSize, VM_REGION_BASIC_INFO_64,
                                     (vm_region_info_t)&info, &count, &objName);
     if (kr != KERN_SUCCESS) return NO;
-    uintptr_t s = (uintptr_t)addr;
+    uintptr_t s = addr;
     uintptr_t e = s + len;
-    return (s >= (uintptr_t)qAddr && e <= (uintptr_t)qAddr + (uintptr_t)qSize &&
-            (info.protection & VM_PROT_READ) != 0);
+    if (s < (uintptr_t)qAddr || e > (uintptr_t)qAddr + (uintptr_t)qSize) return NO;
+    if (outStart) *outStart = qAddr;
+    if (outSize) *outSize = qSize;
+    if (outProt) *outProt = info.protection;
+    return YES;
+}
+
+static BOOL IpkAddrReadable(const void *addr, size_t len) {
+    vm_prot_t prot = 0;
+    if (!IpkQueryRegion((uintptr_t)addr, len, NULL, NULL, &prot)) return NO;
+    return ((prot & VM_PROT_READ) != 0);
 }
 
 static BOOL IpkReadSafe(uintptr_t addr, void *outBuf, size_t len) {
     if (!outBuf || len == 0 || !IpkAddrReadable((const void *)addr, len)) return NO;
     memcpy(outBuf, (const void *)addr, len);
+    return YES;
+}
+
+// Ghi đè an toàn: thử ghi trực tiếp, nếu thiếu quyền ghi thì tạm mở vm_protect rồi khôi phục
+static BOOL IpkWriteSafe(uintptr_t addr, const void *srcBuf, size_t len) {
+    if (!srcBuf || len == 0) return NO;
+    vm_address_t regStart = 0;
+    vm_size_t regSize = 0;
+    vm_prot_t prot = 0;
+    if (!IpkQueryRegion(addr, len, &regStart, &regSize, &prot)) return NO;
+    if ((prot & VM_PROT_READ) == 0) return NO;
+
+    if ((prot & VM_PROT_WRITE) != 0) {
+        memcpy((void *)addr, srcBuf, len);
+        g_writeHitCount++;
+        return YES;
+    }
+
+    kern_return_t kr = vm_protect(mach_task_self(), regStart, regSize, FALSE,
+                                  prot | VM_PROT_READ | VM_PROT_WRITE);
+    if (kr != KERN_SUCCESS) return NO;
+
+    memcpy((void *)addr, srcBuf, len);
+    vm_protect(mach_task_self(), regStart, regSize, FALSE, prot);
+    g_writeHitCount++;
     return YES;
 }
 
@@ -188,24 +227,28 @@ static void IpkSaveConfig(void) {
 }
 
 // ============================================================================
-// 2. KIỂM TRA CẤU TRÚC PlayerCollectionModel & DÒ HEAP / HOOK
+// 2. XÁC THỰC & DÒ PlayerCollectionModel
 // ============================================================================
 static BOOL IpkLooksLikePlayerCollection(uintptr_t cand) {
     if (!IpkIsValidHeapPtr(cand)) return NO;
-    // Kiểm tra _viewModels (+0x48): List<CharacterViewModel> có items (+0x10) và size (+0x18) hợp lệ
     uintptr_t listObj = 0;
     if (!IpkReadSafe(cand + 0x48, &listObj, sizeof(listObj)) || !IpkIsValidHeapPtr(listObj)) return NO;
 
     uintptr_t itemsPtr = 0;
     int32_t size = 0;
     if (!IpkReadSafe(listObj + 0x10, &itemsPtr, sizeof(itemsPtr)) || !IpkIsValidHeapPtr(itemsPtr)) return NO;
-    if (!IpkReadSafe(listObj + 0x18, &size, sizeof(size)) || size < 0 || size > 64) return NO;
+    if (!IpkReadSafe(listObj + 0x18, &size, sizeof(size)) || size <= 0 || size > 64) return NO;
 
-    uintptr_t clientVm = 0;
-    if (!IpkReadSafe(cand + 0x68, &clientVm, sizeof(clientVm))) return NO;
-    if (clientVm != 0 && !IpkIsValidHeapPtr(clientVm)) return NO;
+    uintptr_t firstElem = 0;
+    if (!IpkReadSafe(itemsPtr + 0x20, &firstElem, sizeof(firstElem)) || !IpkIsValidHeapPtr(firstElem)) return NO;
 
-    return (size > 0 || IpkIsValidHeapPtr(clientVm));
+    IpkVec3 pos;
+    memset(&pos, 0, sizeof(pos));
+    if (!IpkReadSafe(firstElem + 0x1F8, &pos, sizeof(pos))) return NO;
+    if (!isfinite(pos.x) || !isfinite(pos.y) || !isfinite(pos.z)) return NO;
+    if (fabsf(pos.x) > 10000.0f || fabsf(pos.y) > 10000.0f || fabsf(pos.z) > 10000.0f) return NO;
+
+    return YES;
 }
 
 static void IpkTryCaptureCollectionPointer(uintptr_t cand, BOOL fromCtor) {
@@ -223,18 +266,14 @@ static void IpkProbeHeapForPlayerCollection(void) {
     mach_msg_type_number_t depth = 1;
     int regionsScanned = 0;
 
-    while (addr < 0x200000000ULL && regionsScanned < 180) {
+    while (addr < 0x200000000ULL && regionsScanned < 200) {
         vm_size_t size = 0;
         struct vm_region_submap_info_64 info;
         mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
         kern_return_t kr = vm_region_recurse_64(mach_task_self(), &addr, &size, &depth,
                                                 (vm_region_info_t)&info, &count);
         if (kr != KERN_SUCCESS) break;
-
-        if (info.is_submap) {
-            depth++;
-            continue;
-        }
+        if (info.is_submap) { depth++; continue; }
 
         regionsScanned++;
         if ((info.protection & VM_PROT_READ) && size > 0 && size <= 0x200000) {
@@ -253,42 +292,62 @@ static void IpkProbeHeapForPlayerCollection(void) {
 }
 
 // ============================================================================
-// 3. HOOKS RUNTIME & GỌI WORLDTOSCREENPOINT THẬT
+// 3. HOOKS ĐỌC & GHI ĐÈ RUNTIME
 // ============================================================================
 static uintptr_t g_imgBase = 0;
 static int32_t g_imgIdx = -1;
 static NSString *g_imgName = @"UnityFramework";
 
 typedef void* (*FnGetMainCam)(void);
+typedef void  (*FnSetFov)(void *cam, float fov);
 #if defined(__aarch64__)
-// Trên ARM64 IL2CPP struct 3 float thường trả về qua struct hoặc out-pointer tùy build
 typedef IpkVec3 (*FnW2S_Ret)(void *cam, IpkVec3 worldPos);
-typedef void    (*FnW2S_Out)(void *cam, IpkVec3 worldPos, int eye, IpkVec3 *outScreen);
 #endif
+
+static void IpkApplyActiveOverrides(void) {
+    // Ghi đè AimAssistModule nếu đang bật Aim Assist
+    uintptr_t aa = g_liveAimAssistModule;
+    if (g_optAimAssist && IpkIsValidHeapPtr(aa)) {
+        float boostDeg = 18.0f;
+        IpkWriteSafe(aa + 0xA4, &boostDeg, sizeof(boostDeg)); // AAInfluenceDegrees
+    }
+
+    // Thử đồng bộ FOV trực tiếp lên Camera.get_main nếu bật Cam FOV / iPad
+    if ((g_optCamFov || g_optCamIpad) && g_imgBase != 0) {
+        uintptr_t getMainAddr = g_imgBase + 0x8475AA0ULL;
+        uintptr_t setFovAddr  = g_imgBase + 0x8472318ULL;
+        if (IpkAddrReadable((const void *)getMainAddr, 8) && IpkAddrReadable((const void *)setFovAddr, 8)) {
+            void *cam = ((FnGetMainCam)getMainAddr)();
+            if (IpkIsValidHeapPtr((uintptr_t)cam)) {
+                float target = g_optCamFov ? g_fovValueDeg : 98.0f;
+                ((FnSetFov)setFovAddr)(cam, target);
+                g_writeHitCount++;
+            }
+        }
+    }
+}
 
 static IpkVec3 IpkCallRealWorldToScreen(IpkVec3 worldPos, CGSize viewSize, BOOL *outOk) {
     if (outOk) *outOk = NO;
-    IpkVec3 screenPos = { -1.0f, -1.0f, -1.0f };
+    IpkVec3 screenPos;
+    memset(&screenPos, 0, sizeof(screenPos));
+    screenPos.x = -1.0f;
+    screenPos.y = -1.0f;
+    screenPos.z = -1.0f;
 
     if (g_imgBase != 0) {
         uintptr_t getMainAddr = g_imgBase + 0x8475AA0ULL;
         uintptr_t w2sAddr     = g_imgBase + 0x8475248ULL;
         if (IpkAddrReadable((const void *)getMainAddr, 8) && IpkAddrReadable((const void *)w2sAddr, 8)) {
-            FnGetMainCam fnCam = (FnGetMainCam)getMainAddr;
-            void *cam = fnCam();
+            void *cam = ((FnGetMainCam)getMainAddr)();
             if (IpkIsValidHeapPtr((uintptr_t)cam)) {
                 g_w2sCallCount++;
-                // Gọi bản trả về trực tiếp IpkVec3 trên ARM64
                 FnW2S_Ret fnRet = (FnW2S_Ret)w2sAddr;
                 IpkVec3 sp = fnRet(cam, worldPos);
-                // Unity WorldToScreenPoint trả về tọa độ pixel với gốc dưới-trái, z > 0 là phía trước camera
-                if (sp.z > 0.01f && sp.z < 5000.0f &&
-                    isfinite(sp.x) && isfinite(sp.y)) {
+                if (sp.z > 0.01f && sp.z < 5000.0f && isfinite(sp.x) && isfinite(sp.y)) {
                     CGFloat scale = [UIScreen mainScreen].scale > 0 ? [UIScreen mainScreen].scale : 1.0;
-                    CGFloat px = (CGFloat)sp.x / scale;
-                    CGFloat py = viewSize.height - ((CGFloat)sp.y / scale);
-                    screenPos.x = (float)px;
-                    screenPos.y = (float)py;
+                    screenPos.x = (float)((CGFloat)sp.x / scale);
+                    screenPos.y = (float)(viewSize.height - ((CGFloat)sp.y / scale));
                     screenPos.z = sp.z;
                     if (outOk) *outOk = YES;
                     return screenPos;
@@ -297,7 +356,6 @@ static IpkVec3 IpkCallRealWorldToScreen(IpkVec3 worldPos, CGSize viewSize, BOOL 
         }
     }
 
-    // Dự phòng khi chưa có mainCam hoặc sp.z ngoài vùng hiển thị
     screenPos.x = (float)(viewSize.width * 0.5 + worldPos.x * 6.0);
     screenPos.y = (float)(viewSize.height * 0.5 - worldPos.y * 6.0);
     screenPos.z = fabsf(worldPos.z) > 0.1f ? fabsf(worldPos.z) : 15.0f;
@@ -314,6 +372,7 @@ static void hook_CharacterViewModel_Update(void *self, void *gameState, uint64_t
             g_liveAimAssistModule = aa;
         }
     }
+    IpkApplyActiveOverrides();
     g_updTickCount++;
     if (orig_CharacterViewModel_Update) {
         orig_CharacterViewModel_Update(self, gameState, entity, rawInputRef, playerCollectionModel);
@@ -351,19 +410,25 @@ static void hook_InputModel_Update(void *self) {
     if (orig_InputModel_Update) orig_InputModel_Update(self);
 }
 
-static void (*orig_AimAssist_Update)(void *self) = NULL;
-static void hook_AimAssist_Update(void *self) {
-    if (IpkIsValidHeapPtr((uintptr_t)self)) g_liveAimAssistModule = (uintptr_t)self;
-    if (orig_AimAssist_Update) orig_AimAssist_Update(self);
+static void (*orig_AimAssist_ApplyAutoAim)(void *self) = NULL;
+static void hook_AimAssist_ApplyAutoAim(void *self) {
+    if (IpkIsValidHeapPtr((uintptr_t)self)) {
+        g_liveAimAssistModule = (uintptr_t)self;
+        if (g_optAimAssist) {
+            float deg = 18.0f;
+            IpkWriteSafe((uintptr_t)self + 0xA4, &deg, sizeof(deg));
+        }
+    }
+    if (orig_AimAssist_ApplyAutoAim) orig_AimAssist_ApplyAutoAim(self);
 }
 
 static float (*orig_Spread_Interpolate)(void *self, float dt) = NULL;
 static float hook_Spread_Interpolate(void *self, float dt) {
     float ret = orig_Spread_Interpolate ? orig_Spread_Interpolate(self, dt) : 0.0f;
-    if (g_optAimSpread && IpkIsValidHeapPtr((uintptr_t)self) && IpkAddrReadable(self, 8)) {
+    if (g_optAimSpread && IpkIsValidHeapPtr((uintptr_t)self)) {
         float zero = 0.0f;
-        memcpy(self, &zero, sizeof(float));
-        memcpy((uint8_t *)self + 4, &zero, sizeof(float));
+        IpkWriteSafe((uintptr_t)self + 0x0, &zero, sizeof(float));
+        IpkWriteSafe((uintptr_t)self + 0x4, &zero, sizeof(float));
         return 0.0f;
     }
     return ret;
@@ -374,8 +439,10 @@ static void hook_Cam_set_fieldOfView(void *self, float fov) {
     float target = fov;
     if (g_optCamFov) {
         target = g_fovValueDeg;
+        g_writeHitCount++;
     } else if (g_optCamIpad) {
-        target = MAX(fov, 95.0f);
+        target = MAX(fov, 98.0f);
+        g_writeHitCount++;
     }
     if (orig_Cam_set_fieldOfView) orig_Cam_set_fieldOfView(self, target);
 }
@@ -396,7 +463,7 @@ static void IpkInstallHooks(void) {
     SAFE_HOOK_RVA(0x6B12660ULL, hook_ActorView_ctor, orig_ActorView_ctor);
     SAFE_HOOK_RVA(0x7154398ULL, hook_RenderCameraView_ctor, orig_RenderCameraView_ctor);
     SAFE_HOOK_RVA(0x7026EF8ULL, hook_InputModel_Update, orig_InputModel_Update);
-    SAFE_HOOK_RVA(0x6EECA20ULL, hook_AimAssist_Update, orig_AimAssist_Update);
+    SAFE_HOOK_RVA(0x6EEE154ULL, hook_AimAssist_ApplyAutoAim, orig_AimAssist_ApplyAutoAim);
     SAFE_HOOK_RVA(0x24AEFD0ULL, hook_Spread_Interpolate, orig_Spread_Interpolate);
     SAFE_HOOK_RVA(0x8472318ULL, hook_Cam_set_fieldOfView, orig_Cam_set_fieldOfView);
 
@@ -480,13 +547,15 @@ static uintptr_t IpkFindUnityFramework(void) {
 
 static void IpkRefreshEnv(void) {
     g_envText = [NSString stringWithFormat:
-        @"Module: %@ (#%d) @ 0x%lx\nHooks: %@ | Upd:%llu | Ctor:%llu | Heap:%llu | W2S:%llu\nCol:0x%llx | CamV:0x%llx | AA:0x%llx",
+        @"Module: %@ (#%d) @ 0x%lx\nHooks: %@ | Upd:%llu | Ctor:%llu | Heap:%llu\nW2S:%llu | Wr:%llu | FOV:%.0f\nCol:0x%llx | CamV:0x%llx | AA:0x%llx",
         g_imgName, g_imgIdx, (unsigned long)g_imgBase,
         g_hooksInstalled ? @"ON" : @"OFF",
         (unsigned long long)g_updTickCount,
         (unsigned long long)g_ctorHitCount,
         (unsigned long long)g_heapHitCount,
         (unsigned long long)g_w2sCallCount,
+        (unsigned long long)g_writeHitCount,
+        g_fovValueDeg,
         (unsigned long long)g_livePlayerCollection,
         (unsigned long long)g_liveRenderCameraView,
         (unsigned long long)g_liveAimAssistModule];
@@ -495,8 +564,8 @@ static void IpkRefreshEnv(void) {
 static void IpkRebuildScanLog(void) {
     IpkProbeHeapForPlayerCollection();
     NSMutableString *sb = [NSMutableString string];
-    [sb appendFormat:@"Base: 0x%lx | Col: 0x%llx | W2S: %llu\n",
-     (unsigned long)g_imgBase, (unsigned long long)g_livePlayerCollection, (unsigned long long)g_w2sCallCount];
+    [sb appendFormat:@"Base: 0x%lx | Col: 0x%llx | Wr: %llu\n",
+     (unsigned long)g_imgBase, (unsigned long long)g_livePlayerCollection, (unsigned long long)g_writeHitCount];
     for (size_t i = 0; i < kUrbanHeatRvaCount; i++) {
         IpkRvaEntry e = kUrbanHeatRvas[i];
         uintptr_t va = g_imgBase ? (g_imgBase + (uintptr_t)e.rva) : 0;
@@ -602,7 +671,6 @@ static void IpkRebuildScanLog(void) {
 @property (nonatomic, strong) UIButton *tabScan;
 @property (nonatomic, strong) UIButton *tabInfo;
 
-// Điều khiển cột trái & cột phải
 @property (nonatomic, strong) UISwitch *swLine;
 @property (nonatomic, strong) UISwitch *swBox;
 @property (nonatomic, strong) UISwitch *swDist;
@@ -622,7 +690,7 @@ static void IpkRebuildScanLog(void) {
 @end
 
 @implementation IpkModMenu {
-    NSInteger _activeTab; // 0: ESP, 1: AIM, 2: CAM, 3: SCAN, 4: INFO
+    NSInteger _activeTab;
 }
 
 + (instancetype)shared {
@@ -696,7 +764,6 @@ static void IpkRebuildScanLog(void) {
     CGFloat rw = self.rightCol.bounds.size.width;
     if (lw <= 10 || rw <= 10) return;
 
-    // Cột trái: hiển thị & cấu hình chung
     UIView *r1 = [self makeRowWithTitle:@"Kẻ Đường (Line)" toggle:self.swLine];
     UIView *r2 = [self makeRowWithTitle:@"Khung Hộp (Box)" toggle:self.swBox];
     UIView *r3 = [self makeRowWithTitle:@"Khoảng Cách" toggle:self.swDist];
@@ -718,7 +785,6 @@ static void IpkRebuildScanLog(void) {
     [self.leftCol addSubview:self.fovValLbl];
     [self.leftCol addSubview:self.fovSlider];
 
-    // Cột phải: theo tab đang chọn (ESP / AIM / CAM / SCAN / INFO)
     if (_activeTab == 0 || _activeTab == 1 || _activeTab == 2) {
         UIView *rr1 = [self makeRowWithTitle:@"Aim Assist" toggle:self.swAimAssist];
         UIView *rr2 = [self makeRowWithTitle:@"Giảm Độ Tản Đạn" toggle:self.swAimSpread];
@@ -794,10 +860,23 @@ static void IpkRebuildScanLog(void) {
     [self rebuildColumns];
 }
 
+- (UIButton *)buildTabButtonWithTitle:(NSString *)title tag:(NSInteger)tag {
+    UIButton *tb = [UIButton buttonWithType:UIButtonTypeSystem];
+    tb.layer.cornerRadius = 8.0;
+    tb.tag = tag;
+    [tb setTitle:title forState:UIControlStateNormal];
+    [tb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    tb.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
+    [tb addTarget:self action:@selector(onSelectTab:) forControlEvents:UIControlEventTouchUpInside];
+    [self.bottomBar addSubview:tb];
+    return tb;
+}
+
 - (void)setup {
     if (g_imgBase == 0) g_imgBase = IpkFindUnityFramework();
     IpkInstallHooks();
     IpkProbeHeapForPlayerCollection();
+    IpkApplyActiveOverrides();
     IpkRefreshEnv();
 
     if (self.win) {
@@ -902,21 +981,11 @@ static void IpkRebuildScanLog(void) {
     self.infoBox.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
     self.infoBox.font = [UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightRegular];
 
-        NSArray<NSString *> *titles = @[ @"ESP", @"AIM", @"CAM", @"SCAN", @"INFO" ];
-    UIButton *__strong *ptrs[5] = {
-        &self->_tabEsp, &self->_tabAim, &self->_tabCam, &self->_tabScan, &self->_tabInfo
-    };
-    for (NSUInteger i = 0; i < 5; i++) {
-        UIButton *tb = [UIButton buttonWithType:UIButtonTypeSystem];
-        tb.layer.cornerRadius = 8.0;
-        tb.tag = (NSInteger)i;
-        [tb setTitle:titles[i] forState:UIControlStateNormal];
-        [tb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        tb.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
-        [tb addTarget:self action:@selector(onSelectTab:) forControlEvents:UIControlEventTouchUpInside];
-        [self.bottomBar addSubview:tb];
-        *(ptrs[i]) = tb;
-    }
+    self.tabEsp  = [self buildTabButtonWithTitle:@"ESP" tag:0];
+    self.tabAim  = [self buildTabButtonWithTitle:@"AIM" tag:1];
+    self.tabCam  = [self buildTabButtonWithTitle:@"CAM" tag:2];
+    self.tabScan = [self buildTabButtonWithTitle:@"SCAN" tag:3];
+    self.tabInfo = [self buildTabButtonWithTitle:@"INFO" tag:4];
 
     self.ticker = [CADisplayLink displayLinkWithTarget:self selector:@selector(onFrame)];
     self.ticker.preferredFramesPerSecond = 30;
@@ -935,12 +1004,14 @@ static void IpkRebuildScanLog(void) {
     g_optAimSpread    = self.swAimSpread.on;
     g_optCamIpad      = self.swCamIpad.on;
     g_optCamFov       = self.swCamFov.on;
+    IpkApplyActiveOverrides();
     [self.overlay redraw];
 }
 
 - (void)onFovChanged:(UISlider *)sl {
     g_fovValueDeg = sl.value;
     self.fovValLbl.text = [NSString stringWithFormat:@"Góc Nhìn Rộng: %.0f°", g_fovValueDeg];
+    IpkApplyActiveOverrides();
 }
 
 - (void)onSavePressed {
@@ -958,6 +1029,7 @@ static void IpkRebuildScanLog(void) {
     self.panel.hidden = !self.panel.hidden;
     if (!self.panel.hidden) {
         IpkProbeHeapForPlayerCollection();
+        IpkApplyActiveOverrides();
         [self layoutUI];
     }
 }
@@ -983,6 +1055,7 @@ static void IpkRebuildScanLog(void) {
         if (!IpkLooksLikePlayerCollection(g_livePlayerCollection)) {
             IpkProbeHeapForPlayerCollection();
         }
+        IpkApplyActiveOverrides();
         IpkRefreshEnv();
         if (!self.panel.hidden && _activeTab == 4) {
             self.infoBox.text = g_envText;
