@@ -902,9 +902,11 @@ static void IpkRebuildScanLog(void) {
     self.infoBox.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
     self.infoBox.font = [UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightRegular];
 
-    NSArray<NSString *> *titles = @[ @"ESP", @"AIM", @"CAM", @"SCAN", @"INFO" ];
-    NSArray<UIButton **> *ptrs = @[ &self->_tabEsp, &self->_tabAim, &self->_tabCam, &self->_tabScan, &self->_tabInfo ];
-    for (NSUInteger i = 0; i < titles.count; i++) {
+        NSArray<NSString *> *titles = @[ @"ESP", @"AIM", @"CAM", @"SCAN", @"INFO" ];
+    UIButton *__strong *ptrs[5] = {
+        &self->_tabEsp, &self->_tabAim, &self->_tabCam, &self->_tabScan, &self->_tabInfo
+    };
+    for (NSUInteger i = 0; i < 5; i++) {
         UIButton *tb = [UIButton buttonWithType:UIButtonTypeSystem];
         tb.layer.cornerRadius = 8.0;
         tb.tag = (NSInteger)i;
@@ -913,7 +915,7 @@ static void IpkRebuildScanLog(void) {
         tb.titleLabel.font = [UIFont boldSystemFontOfSize:10.5];
         [tb addTarget:self action:@selector(onSelectTab:) forControlEvents:UIControlEventTouchUpInside];
         [self.bottomBar addSubview:tb];
-        *ptrs[i] = tb;
+        *(ptrs[i]) = tb;
     }
 
     self.ticker = [CADisplayLink displayLinkWithTarget:self selector:@selector(onFrame)];
