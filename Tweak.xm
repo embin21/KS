@@ -417,7 +417,8 @@ static NSUInteger IpkCollectEspTargets(CGSize viewSize, IpkEspTarget2D *outList,
         if (!IpkIsValidHeapPtr(cvm)) continue;
 
         uint8_t isClient = 0, isAlly = 0;
-        IpkVec3 eyePos = {0};
+                IpkVec3 eyePos;
+        memset(&eyePos, 0, sizeof(eyePos));
         IpkReadValueSafe(cvm + 0xC8, &isClient, sizeof(isClient));
         IpkReadValueSafe(cvm + 0xC9, &isAlly, sizeof(isAlly));
         if (!IpkReadValueSafe(cvm + 0x1EC, &eyePos, sizeof(eyePos))) continue;
@@ -425,16 +426,15 @@ static NSUInteger IpkCollectEspTargets(CGSize viewSize, IpkEspTarget2D *outList,
         if (isClient != 0) continue;
         if (g_optCfgEnemyOnly && isAlly != 0) continue;
 
-        // Chiếu 2D đơn giản quanh tâm màn hình nếu chưa gọi trực tiếp native W2S hoặc dùng projection fallback
         CGFloat sx = viewSize.width * 0.5f + (CGFloat)(eyePos.x * 8.0f);
         CGFloat sy = viewSize.height * 0.5f - (CGFloat)(eyePos.y * 8.0f);
         if (mainCam) {
-            // Giữ điểm tham chiếu an toàn trong khung hình nếu cần
             sx = MIN(MAX(20.0, sx), viewSize.width - 20.0);
             sy = MIN(MAX(20.0, sy), viewSize.height - 20.0);
         }
 
-        IpkEspTarget2D t = {0};
+        IpkEspTarget2D t;
+        memset(&t, 0, sizeof(t));
         t.screenPos = CGPointMake(sx, sy);
         t.valid = (sx >= 0 && sx <= viewSize.width && sy >= 0 && sy <= viewSize.height);
         t.isClient = (isClient != 0);
