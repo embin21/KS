@@ -193,16 +193,22 @@ static void UHProbeCandidateRVAs(void) {
         UHDetectTextBounds(g_unityBase);
     }
 
-    struct {
+       struct {
         const char *tag;
         uint64_t rva;
     } items[] = {
-        { @"CVM", UH_RVA_CVM_UPDATE },
-        { @"Ply", UH_RVA_PLAYERS_CTOR },
-        { @"Cam", UH_RVA_CAM_CTOR },
-        { @"W2S", UH_RVA_CAM_W2S },
-        { @"RW",  UH_RVA_RW_GET_INSTANCE }
+        { "CVM", UH_RVA_CVM_UPDATE },
+        { "Ply", UH_RVA_PLAYERS_CTOR },
+        { "Cam", UH_RVA_CAM_CTOR },
+        { "W2S", UH_RVA_CAM_W2S },
+        { "RW",  UH_RVA_RW_GET_INSTANCE }
     };
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (int i = 0; i < 5; i++) {
+        BOOL ok = UHIsValidExecRVA(items[i].rva);
+        [parts addObject:[NSString stringWithFormat:@"%s:%@", items[i].tag, ok ? @"OK" : @"BAD"]];
+    }
 
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     for (int i = 0; i < 5; i++) {
