@@ -94,8 +94,6 @@ static const uintptr_t kOffCharIsAlly               = 0xC9ULL;
 static const uintptr_t kOffCharHealth               = 0x154ULL;
 static const uintptr_t kOffCharEyePos               = 0x1ECULL;
 static const uintptr_t kOffCharCenterPos            = 0x1F8ULL;
-
-// Cấu trúc chuẩn của List<T> trong IL2CPP: _items tại +0x10, _size tại +0x18
 static const uintptr_t kOffIl2CppListItems          = 0x10ULL;
 static const uintptr_t kOffIl2CppListSize           = 0x18ULL;
 
@@ -180,7 +178,6 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
 
     if (!IpkIsValidHeapPtr(itemsArrayPtr) || listSize <= 0) return 0;
 
-    // Array IL2CPP: phần tử đầu thường bắt đầu từ +0x20 (m_Items[0])
     uintptr_t firstElemAddr = itemsArrayPtr + 0x20ULL;
     NSUInteger countToRead = MIN((NSUInteger)listSize, maxCount);
     if (!IpkIsAddrReadable(firstElemAddr, countToRead * sizeof(uintptr_t))) {
@@ -222,8 +219,21 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
 }
 
 // ============================================================================
-// 3. GIAO DIỆN CŨ (2 CỘT + TAB DƯỚI) + ẨN TAB GAME KHI CHƯA HOOK XONG
+// 3. GIAO DIỆN ĐỒNG BỘ HƯỚNG XOAY (KHÔNG ÉP DỌC) + ẨN TAB GAME CHƯA HOOK XONG
 // ============================================================================
+@interface UrbanOrientationVC : UIViewController
+@end
+
+@implementation UrbanOrientationVC
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+@end
+
 @interface UrbanLegacyWindow : UIWindow
 @end
 
@@ -250,6 +260,7 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
 @property (nonatomic, assign) NSInteger currentTab; // 0 = Info/VM, 1 = Game
 + (instancetype)shared;
 - (void)setupIfNeeded;
+- (void)layoutForCurrentBounds;
 - (void)refreshUI;
 @end
 
@@ -267,21 +278,33 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
 
 - (UIWindowScene *)activeWindowScene {
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if (scene.activationState == UISceneActivationStateForegroundActive &&
-            [scene isKindOfClass:[UIWindowScene class]]) {
-            return (UIWindowScene *)scene;
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState == UISceneActivationStateForegroundActive ||
+                ws.activationState == UISceneActivationStateForegroundInactive) {
+                return ws;
+            }
         }
     }
     return nil;
 }
 
+- (CGRect)currentBounds {
+    UIWindowScene *ws = [self activeWindowScene];
+    if (ws && !CGRectIsEmpty(ws.coordinateSpace.bounds)) {
+        return ws.coordinateSpace.bounds;
+    }
+    return [UIScreen mainScreen].bounds;
+}
+
 - (void)setupIfNeeded {
     if (self.win) {
+        [self layoutForCurrentBounds];
         [self refreshUI];
         return;
     }
 
-    CGRect b = [UIScreen mainScreen].bounds;
+    CGRect b = [self currentBounds];
     UIWindowScene *scene = [self activeWindowScene];
     if (scene) {
         self.win = [[UrbanLegacyWindow alloc] initWithWindowScene:scene];
@@ -289,10 +312,11 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
         self.win = [[UrbanLegacyWindow alloc] initWithFrame:b];
     }
 
+    self.win.frame = b;
     self.win.windowLevel = UIWindowLevelAlert + 50;
     self.win.backgroundColor = [UIColor clearColor];
 
-    UIViewController *vc = [[UIViewController alloc] init];
+    UrbanOrientationVC *vc = [[UrbanOrientationVC alloc] init];
     vc.view.frame = b;
     vc.view.backgroundColor = [UIColor clearColor];
     self.win.rootViewController = vc;
@@ -310,9 +334,7 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     [self.fabBtn addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panFab:)]];
     [vc.view addSubview:self.fabBtn];
 
-    CGFloat pw = MIN(490.0, b.size.width - 90.0);
-    CGFloat ph = MIN(270.0, b.size.height - 56.0);
-    self.panelView = [[UIView alloc] initWithFrame:CGRectMake(74, 46, pw, ph)];
+    self.panelView = [[UIView alloc] initWithFrame:CGRectMake(74, 46, 460, 260)];
     self.panelView.backgroundColor = [UIColor colorWithRed:0.09 green:0.09 blue:0.12 alpha:0.95];
     self.panelView.layer.cornerRadius = 12;
     self.panelView.layer.borderWidth = 1.0;
@@ -320,12 +342,86 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     self.panelView.hidden = YES;
     [vc.view addSubview:self.panelView];
 
-    self.statusBanner = [[UILabel alloc] initWithFrame:CGRectMake(10, 8, pw - 20, 26)];
+    self.statusBanner = [[UILabel alloc] init];
     self.statusBanner.font = [UIFont boldSystemFontOfSize:11];
     self.statusBanner.textAlignment = NSTextAlignmentCenter;
     self.statusBanner.layer.cornerRadius = 6;
     self.statusBanner.layer.masksToBounds = YES;
     [self.panelView addSubview:self.statusBanner];
+
+    self.leftCol = [[UIView alloc] init];
+    self.leftCol.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.92];
+    self.leftCol.layer.cornerRadius = 8;
+    [self.panelView addSubview:self.leftCol];
+
+    UILabel *leftLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 120, 140)];
+    leftLbl.text = @"• Hook Gate\n• ViewModels\n• ESign Check";
+    leftLbl.textColor = [UIColor whiteColor];
+    leftLbl.font = [UIFont systemFontOfSize:11];
+    leftLbl.numberOfLines = 0;
+    leftLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.leftCol addSubview:leftLbl];
+
+    self.rightCol = [[UIView alloc] init];
+    self.rightCol.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.92];
+    self.rightCol.layer.cornerRadius = 8;
+    [self.panelView addSubview:self.rightCol];
+
+    self.rightText = [[UILabel alloc] init];
+    self.rightText.textColor = [UIColor whiteColor];
+    self.rightText.font = [UIFont systemFontOfSize:11];
+    self.rightText.numberOfLines = 0;
+    [self.rightCol addSubview:self.rightText];
+
+    self.tabInfoBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.tabInfoBtn setTitle:@"INFO / VM" forState:UIControlStateNormal];
+    self.tabInfoBtn.backgroundColor = [UIColor colorWithRed:0.24 green:0.20 blue:0.38 alpha:1.0];
+    self.tabInfoBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    self.tabInfoBtn.layer.cornerRadius = 7;
+    [self.tabInfoBtn addTarget:self action:@selector(onTapInfo) forControlEvents:UIControlEventTouchUpInside];
+    [self.panelView addSubview:self.tabInfoBtn];
+
+    self.tabGameBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.tabGameBtn setTitle:@"GAME" forState:UIControlStateNormal];
+    self.tabGameBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.38 blue:0.24 alpha:1.0];
+    self.tabGameBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    self.tabGameBtn.layer.cornerRadius = 7;
+    [self.tabGameBtn addTarget:self action:@selector(onTapGame) forControlEvents:UIControlEventTouchUpInside];
+    [self.panelView addSubview:self.tabGameBtn];
+
+    [self layoutForCurrentBounds];
+    self.win.hidden = NO;
+    [self refreshUI];
+}
+
+- (void)layoutForCurrentBounds {
+    if (!self.win || !self.panelView || !self.fabBtn) return;
+
+    CGRect b = [self currentBounds];
+    self.win.frame = b;
+    if (self.win.rootViewController) {
+        self.win.rootViewController.view.frame = b;
+    }
+
+    CGFloat fx = MIN(MAX(12.0, self.fabBtn.frame.origin.x), MAX(12.0, b.size.width - 56.0));
+    CGFloat fy = MIN(MAX(20.0, self.fabBtn.frame.origin.y), MAX(20.0, b.size.height - 56.0));
+    self.fabBtn.frame = CGRectMake(fx, fy, 44, 44);
+
+    CGFloat pad = 12.0;
+    BOOL isLandscape = (b.size.width > b.size.height);
+    CGFloat pw = isLandscape ? MIN(500.0, MAX(280.0, b.size.width - 84.0))
+                             : MIN(360.0, MAX(250.0, b.size.width - pad * 2.0));
+    CGFloat ph = isLandscape ? MIN(270.0, MAX(180.0, b.size.height - 32.0))
+                             : MIN(310.0, MAX(190.0, b.size.height - 140.0));
+
+    CGFloat px = isLandscape ? MIN(MAX(72.0, CGRectGetMaxX(self.fabBtn.frame) + 10.0), MAX(pad, b.size.width - pw - pad))
+                             : (b.size.width - pw) * 0.5;
+    CGFloat py = isLandscape ? MIN(MAX(16.0, self.fabBtn.frame.origin.y - 12.0), MAX(16.0, b.size.height - ph - 16.0))
+                             : MIN(MAX(110.0, CGRectGetMaxY(self.fabBtn.frame) + 10.0), MAX(16.0, b.size.height - ph - 16.0));
+
+    self.panelView.frame = CGRectMake(px, py, pw, ph);
+
+    self.statusBanner.frame = CGRectMake(10, 8, pw - 20, 26);
 
     CGFloat topY = 40;
     CGFloat tabH = 36;
@@ -333,68 +429,35 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     CGFloat leftW = (pw - 28) * 0.34;
     CGFloat rightW = (pw - 28) - leftW;
 
-    self.leftCol = [[UIView alloc] initWithFrame:CGRectMake(10, topY, leftW, bodyH)];
-    self.leftCol.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.92];
-    self.leftCol.layer.cornerRadius = 8;
-    [self.panelView addSubview:self.leftCol];
-
-    UILabel *leftLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, leftW - 16, bodyH - 16)];
-    leftLbl.text = @"• Hook Gate\n• ViewModels\n• ESign Check";
-    leftLbl.textColor = [UIColor whiteColor];
-    leftLbl.font = [UIFont systemFontOfSize:11];
-    leftLbl.numberOfLines = 0;
-    [self.leftCol addSubview:leftLbl];
-
-    self.rightCol = [[UIView alloc] initWithFrame:CGRectMake(18 + leftW, topY, rightW, bodyH)];
-    self.rightCol.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.92];
-    self.rightCol.layer.cornerRadius = 8;
-    [self.panelView addSubview:self.rightCol];
-
-    self.rightText = [[UILabel alloc] initWithFrame:CGRectMake(10, 6, rightW - 20, bodyH - 12)];
-    self.rightText.textColor = [UIColor whiteColor];
-    self.rightText.font = [UIFont systemFontOfSize:11];
-    self.rightText.numberOfLines = 0;
-    [self.rightCol addSubview:self.rightText];
+    self.leftCol.frame = CGRectMake(10, topY, leftW, bodyH);
+    self.rightCol.frame = CGRectMake(18 + leftW, topY, rightW, bodyH);
+    self.rightText.frame = CGRectMake(10, 6, rightW - 20, bodyH - 12);
 
     CGFloat tabY = ph - tabH - 4;
     CGFloat halfW = (pw - 24) * 0.5;
-
-    self.tabInfoBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     self.tabInfoBtn.frame = CGRectMake(10, tabY, halfW, tabH - 4);
-    [self.tabInfoBtn setTitle:@"INFO / VM" forState:UIControlStateNormal];
-    self.tabInfoBtn.backgroundColor = [UIColor colorWithRed:0.24 green:0.20 blue:0.38 alpha:1.0];
-    [self.tabInfoBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.tabInfoBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    self.tabInfoBtn.layer.cornerRadius = 7;
-    [self.tabInfoBtn addTarget:self action:@selector(onTapInfo) forControlEvents:UIControlEventTouchUpInside];
-    [self.panelView addSubview:self.tabInfoBtn];
-
-    self.tabGameBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     self.tabGameBtn.frame = CGRectMake(14 + halfW, tabY, halfW, tabH - 4);
-    [self.tabGameBtn setTitle:@"GAME" forState:UIControlStateNormal];
-    self.tabGameBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.38 blue:0.24 alpha:1.0];
-    [self.tabGameBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.tabGameBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    self.tabGameBtn.layer.cornerRadius = 7;
-    [self.tabGameBtn addTarget:self action:@selector(onTapGame) forControlEvents:UIControlEventTouchUpInside];
-    [self.panelView addSubview:self.tabGameBtn];
-
-    self.win.hidden = NO;
-    [self refreshUI];
 }
 
 - (void)togglePanel {
     self.panelView.hidden = !self.panelView.hidden;
     if (!self.panelView.hidden) {
+        [self layoutForCurrentBounds];
         [self refreshUI];
     }
 }
 
 - (void)panFab:(UIPanGestureRecognizer *)pan {
     if (!self.win || !self.fabBtn) return;
+    CGRect b = [self currentBounds];
     CGPoint d = [pan translationInView:self.win];
-    self.fabBtn.center = CGPointMake(self.fabBtn.center.x + d.x, self.fabBtn.center.y + d.y);
+    CGFloat nx = MIN(MAX(12.0, self.fabBtn.frame.origin.x + d.x), MAX(12.0, b.size.width - 56.0));
+    CGFloat ny = MIN(MAX(20.0, self.fabBtn.frame.origin.y + d.y), MAX(20.0, b.size.height - 56.0));
+    self.fabBtn.frame = CGRectMake(nx, ny, 44, 44);
     [pan setTranslation:CGPointZero inView:self.win];
+    if (!self.panelView.hidden) {
+        [self layoutForCurrentBounds];
+    }
 }
 
 - (void)onTapInfo {
@@ -547,12 +610,22 @@ static void OnImageAdded(const struct mach_header *mh, intptr_t slide) {
             });
         });
 
-        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                       object:nil
-                                                        queue:[NSOperationQueue mainQueue]
-                                                   usingBlock:^(NSNotification * _Nonnull note) {
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification * _Nonnull note) {
             (void)note;
             [[UrbanLegacyController shared] setupIfNeeded];
+        }];
+
+        [nc addObserverForName:UIApplicationDidChangeStatusBarOrientationNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification * _Nonnull note) {
+            (void)note;
+            [[UrbanLegacyController shared] layoutForCurrentBounds];
+            [[UrbanLegacyController shared] refreshUI];
         }];
     }
 }
