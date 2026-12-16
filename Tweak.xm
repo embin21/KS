@@ -119,10 +119,11 @@ static void UHShowMonitorAlert(void) {
     if (!vc) return;
 
     NSString *msg = [NSString stringWithFormat:
-                     @"Img: %s\nBase: 0x%llx\nretCVM: %d | CVM: %llu\nInp:%llu AA:%llu Spr:%llu",
+                     @"Img: %s\nBase: 0x%llx\nret: %d/%d/%d/%d\nCVM:%llu Inp:%llu AA:%llu Spr:%llu",
                      g_gameImgName, (unsigned long long)g_gameBase,
-                     g_retCVM, (unsigned long long)g_cvmHits,
-                     (unsigned long long)g_inputHits, (unsigned long long)g_aaHits, (unsigned long long)g_spreadHits];
+                     g_retCVM, g_retInput, g_retAA, g_retSpread,
+                     (unsigned long long)g_cvmHits, (unsigned long long)g_inputHits,
+                     (unsigned long long)g_aaHits, (unsigned long long)g_spreadHits];
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"KS Hook Check"
                                                              message:msg
@@ -135,7 +136,6 @@ static void UHShowMonitorAlert(void) {
     @autoreleasepool {
         _dyld_register_func_for_add_image(&UHOnDyldImageAdded);
 
-        // Fallback nếu UnityFramework đã có sẵn trước %ctor
         if (!g_hooksInstalled) {
             uint32_t count = _dyld_image_count();
             for (uint32_t i = 0; i < count; i++) {
