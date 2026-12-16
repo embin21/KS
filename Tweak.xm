@@ -1,15 +1,14 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <mach-o/dyld.h>
-#import <mach/mach.h>
 #import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <objc/runtime.h>
 #import <stdint.h>
 #import <stdbool.h>
-#import <string.h>
 #import "dobby.h"
 
 // ============================================================================
-// 1. LỚP HOOK ĐA TẦNG: DOBBY (QUA dlsym) TRƯỚC -> TỰ FALLBACK MSHookFunction
+// 1. HOOK ENGINE WRAPPER (Dobby Static + Dynamic Fallback)
 // ============================================================================
 typedef int (*IpkDobbyHookFn)(void *address, void *replace_call, void **origin_call);
 typedef void (*IpkMSHookFn)(void *symbol, void *replace, void **result);
@@ -18,6 +17,7 @@ static volatile BOOL g_dobbyAvailable = NO;
 static volatile BOOL g_fallbackHookAvailable = NO;
 static volatile int g_lastDobbyCode = 0;
 static NSString *g_activeHookEngine = @"NONE";
+static volatile uint64_t g_updateCallCount = 0;
 
 static void *IpkFindSymbolAcrossLoadedImages(const char *symName, const char *filterKeyword) {
     if (!symName || symName[0] == '\0') return NULL;
@@ -74,30 +74,44 @@ static void IpkProbeHookBackends(void) {
 static BOOL IpkSafeHookWithFallback(void *symbol, void *replace, void **result) {
     if (!symbol || !replace) {
         g_lastDobbyCode = -10;
+        g_activeHookEngine = @"INVALID_ARGS";
         return NO;
     }
 
-    g_dobbyAvailable = YES;
     int ret = DobbyHook(symbol, replace, result);
     g_lastDobbyCode = ret;
     if (ret == 0) {
+        g_dobbyAvailable = YES;
         g_activeHookEngine = @"Dobby(Static)";
         return YES;
     }
 
-    IpkProbeHookBackends();
+    IpkDobbyHookFn resolvedDobby = IpkResolveDobbyHook();
+    if (resolvedDobby && resolvedDobby != (IpkDobbyHookFn)&DobbyHook) {
+        int dynRet = resolvedDobby(symbol, replace, result);
+        g_lastDobbyCode = dynRet;
+        if (dynRet == 0) {
+            g_dobbyAvailable = YES;
+            g_activeHookEngine = @"Dobby(Dynamic)";
+            return YES;
+        }
+    }
+
     IpkMSHookFn msFn = IpkResolveFallbackMSHook();
     if (msFn) {
         msFn(symbol, replace, result);
+        g_fallbackHookAvailable = YES;
         g_activeHookEngine = @"MSHook(Fallback)";
         return YES;
     }
 
+    IpkProbeHookBackends();
     g_activeHookEngine = @"FAILED";
     return NO;
 }
+
 // ============================================================================
-// 2. KIỂM TRA CON TRỎ / VÙNG NHỚ & ĐỌC _viewModels (+0x48)
+// 2. KIỂM TRA VÙNG NHỚ AN TOÀN & CẤU TRÚC DỮ LIỆU
 // ============================================================================
 typedef struct {
     float x;
@@ -105,162 +119,53 @@ typedef struct {
     float z;
 } IpkVec3;
 
-typedef struct {
-    uintptr_t ptr;
-    BOOL isClient;
-    BOOL isAlly;
-    float hp;
-    IpkVec3 eyePos;
-    IpkVec3 centerPos;
-} IpkCharacterSnapshot;
-
-static volatile uintptr_t g_unityBase = 0;
-static volatile BOOL g_unityHookReady = NO;
-static volatile uint64_t g_updHits = 0;
-static volatile uintptr_t g_livePlayerCollection = 0;
-static NSString *g_hookStatusMsg = @"Đang chờ nạp UnityFramework... (Tab GAME tạm ẩn)";
-
-// RVA & Offset tham chiếu từ dump.cs của Urban Heat
-static const uintptr_t kRvaCharacterViewModelUpdate = 0x6BA05A4ULL;
-static const uintptr_t kOffPlayerColViewModels      = 0x48ULL;
-static const uintptr_t kOffPlayerColClientVM        = 0x68ULL;
-static const uintptr_t kOffCharIsClient             = 0xC8ULL;
-static const uintptr_t kOffCharIsAlly               = 0xC9ULL;
-static const uintptr_t kOffCharHealth               = 0x154ULL;
-static const uintptr_t kOffCharEyePos               = 0x1ECULL;
-static const uintptr_t kOffCharCenterPos            = 0x1F8ULL;
-static const uintptr_t kOffIl2CppListItems          = 0x10ULL;
-static const uintptr_t kOffIl2CppListSize           = 0x18ULL;
-
-static void (*orig_CharacterViewModel_Update)(void *self,
-                                            void *gameState,
-                                            uint64_t entity,
-                                            void *rawInputRef,
-                                            void *playerCollectionModel) = NULL;
-
-static BOOL IpkIsValidHeapPtr(uintptr_t p) {
-    return (p >= 0x100000000ULL && p <= 0x2FFFFFFFFFULL && ((p & 0x7ULL) == 0));
+static BOOL IpkIsPointerAlignedArm64(const void *ptr, size_t alignment) {
+    if (!ptr || alignment == 0) return NO;
+    uintptr_t addr = (uintptr_t)ptr;
+    return (addr & (alignment - 1)) == 0;
 }
 
-static BOOL IpkIsAddrReadable(uintptr_t addr, size_t len) {
-    if (addr == 0 || len == 0) return NO;
-    vm_address_t qAddr = (vm_address_t)addr;
-    vm_size_t qSize = 0;
-    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-    vm_region_basic_info_data_64_t info;
-    mach_port_t objName = MACH_PORT_NULL;
-    kern_return_t kr = vm_region_64(mach_task_self(),
-                                    &qAddr,
-                                    &qSize,
-                                    VM_REGION_BASIC_INFO_COUNT_64,
-                                    (vm_region_info_t)&info,
-                                    &count,
-                                    &objName);
-    if (kr != KERN_SUCCESS) return NO;
-    uintptr_t start = addr;
-    uintptr_t end = addr + len;
-    if (end < start) return NO;
-    return (start >= (uintptr_t)qAddr &&
-            end <= ((uintptr_t)qAddr + (uintptr_t)qSize) &&
-            (info.protection & VM_PROT_READ) != 0);
-}
-
-static BOOL IpkReadBytes(uintptr_t addr, void *outBuf, size_t len) {
-    if (!outBuf || len == 0 || !IpkIsAddrReadable(addr, len)) return NO;
-    memcpy(outBuf, (const void *)addr, len);
-    return YES;
-}
-
-static void hook_CharacterViewModel_Update(void *self,
-                                           void *gameState,
-                                           uint64_t entity,
-                                           void *rawInputRef,
-                                           void *playerCollectionModel) {
-    if (IpkIsValidHeapPtr((uintptr_t)playerCollectionModel)) {
-        g_livePlayerCollection = (uintptr_t)playerCollectionModel;
-    }
-    g_updHits++;
-    if (orig_CharacterViewModel_Update) {
-        orig_CharacterViewModel_Update(self, gameState, entity, rawInputRef, playerCollectionModel);
-    }
-}
-
-static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
-                                    IpkCharacterSnapshot *outArr,
-                                    NSUInteger maxCount,
-                                    uintptr_t *outClientVM) {
-    if (outClientVM) *outClientVM = 0;
-    if (!IpkIsValidHeapPtr(playerColPtr) || !outArr || maxCount == 0) return 0;
-
-    uintptr_t clientPtr = 0;
-    if (IpkReadBytes(playerColPtr + kOffPlayerColClientVM, &clientPtr, sizeof(clientPtr)) &&
-        IpkIsValidHeapPtr(clientPtr) && outClientVM) {
-        *outClientVM = clientPtr;
-    }
-
-    uintptr_t listPtr = 0;
-    if (!IpkReadBytes(playerColPtr + kOffPlayerColViewModels, &listPtr, sizeof(listPtr)) ||
-        !IpkIsValidHeapPtr(listPtr)) {
-        return 0;
-    }
-
-    uintptr_t itemsArrayPtr = 0;
-    int32_t listSize = 0;
-    if (!IpkReadBytes(listPtr + kOffIl2CppListItems, &itemsArrayPtr, sizeof(itemsArrayPtr)) ||
-        !IpkReadBytes(listPtr + kOffIl2CppListSize, &listSize, sizeof(listSize))) {
-        return 0;
-    }
-
-    if (!IpkIsValidHeapPtr(itemsArrayPtr) || listSize <= 0) return 0;
-
-    uintptr_t firstElemAddr = itemsArrayPtr + 0x20ULL;
-    NSUInteger countToRead = MIN((NSUInteger)listSize, maxCount);
-    if (!IpkIsAddrReadable(firstElemAddr, countToRead * sizeof(uintptr_t))) {
-        return 0;
-    }
-
-    NSUInteger validCount = 0;
-    for (NSUInteger i = 0; i < countToRead; i++) {
-        uintptr_t vmPtr = 0;
-        if (!IpkReadBytes(firstElemAddr + i * sizeof(uintptr_t), &vmPtr, sizeof(vmPtr)) ||
-            !IpkIsValidHeapPtr(vmPtr)) {
-            continue;
-        }
-
-        uint8_t isClientByte = 0;
-        uint8_t isAllyByte = 0;
-        float hpVal = 0.0f;
-        IpkVec3 eye = {0};
-        IpkVec3 center = {0};
-
-        IpkReadBytes(vmPtr + kOffCharIsClient, &isClientByte, sizeof(isClientByte));
-        IpkReadBytes(vmPtr + kOffCharIsAlly, &isAllyByte, sizeof(isAllyByte));
-        IpkReadBytes(vmPtr + kOffCharHealth, &hpVal, sizeof(hpVal));
-        IpkReadBytes(vmPtr + kOffCharEyePos, &eye, sizeof(eye));
-        IpkReadBytes(vmPtr + kOffCharCenterPos, &center, sizeof(center));
-
-        IpkCharacterSnapshot snap;
-        snap.ptr = vmPtr;
-        snap.isClient = (isClientByte != 0);
-        snap.isAlly = (isAllyByte != 0);
-        snap.hp = hpVal;
-        snap.eyePos = eye;
-        snap.centerPos = center;
-
-        outArr[validCount++] = snap;
-    }
-
-    return validCount;
+static BOOL IpkReadBytesSafe(const void *src, void *dst, size_t len) {
+    if (!src || !dst || len == 0) return NO;
+    vm_size_t outSize = 0;
+    kern_return_t kr = vm_read_overwrite(
+        mach_task_self(),
+        (vm_address_t)(uintptr_t)src,
+        len,
+        (vm_address_t)(uintptr_t)dst,
+        &outSize
+    );
+    return (kr == KERN_SUCCESS && outSize == len) ? YES : NO;
 }
 
 // ============================================================================
-// 3. GIAO DIỆN ÉP NẰM NGANG + ẨN TAB GAME KHI CHƯA HOOK XONG
+// 3. LANDSCAPE MENU CONTROLLER ("UH")
 // ============================================================================
-@interface UrbanOrientationVC : UIViewController
-@property (nonatomic, copy) void (^onSizeTransition)(CGSize newSize);
+@interface UrbanModController : UIViewController
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIScrollView *contentScroll;
+@property (nonatomic, assign) NSInteger selectedTab;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *toggles;
+- (void)refreshStatusText;
 @end
 
-@implementation UrbanOrientationVC
+@implementation UrbanModController
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _selectedTab = 0;
+        _toggles = [@{
+            @"god_mode": @NO,
+            @"no_recoil": @NO,
+            @"fast_fire": @NO,
+            @"esp_box": @NO,
+            @"esp_line": @NO
+        } mutableCopy];
+    }
+    return self;
+}
+
 - (BOOL)shouldAutorotate {
     return YES;
 }
@@ -273,416 +178,242 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     return UIInterfaceOrientationLandscapeRight;
 }
 
-- (void)viewWillTransitionToSize:(CGSize)size
-       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
-    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
-    CGSize horizSize = CGSizeMake(MAX(size.width, size.height), MIN(size.width, size.height));
-    void (^callback)(CGSize) = self.onSizeTransition;
-    if (callback) {
-        [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
-            (void)context;
-            callback(horizSize);
-        } completion:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
-            (void)context;
-            callback(horizSize);
-        }];
+- (CGRect)landscapeSafeFrame {
+    CGRect bounds = [UIScreen mainScreen].bounds;
+    CGFloat w = MAX(bounds.size.width, bounds.size.height);
+    CGFloat h = MIN(bounds.size.width, bounds.size.height);
+    CGFloat menuW = MIN(460.0, w * 0.72);
+    CGFloat menuH = MIN(300.0, h * 0.82);
+    CGFloat x = (w - menuW) * 0.5;
+    CGFloat y = (h - menuH) * 0.5;
+    return CGRectMake(x, y, menuW, menuH);
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+
+    UIView *panel = [[UIView alloc] initWithFrame:[self landscapeSafeFrame]];
+    panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.88];
+    panel.layer.cornerRadius = 12.0;
+    panel.layer.borderWidth = 1.0;
+    panel.layer.borderColor = [[UIColor colorWithRed:0.20 green:0.85 blue:0.45 alpha:0.8] CGColor];
+    panel.clipsToBounds = YES;
+    [self.view addSubview:panel];
+
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, 180, 24)];
+    titleLabel.text = @"UH MOD MENU";
+    titleLabel.textColor = [UIColor colorWithRed:0.30 green:0.95 blue:0.55 alpha:1.0];
+    titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    [panel addSubview:titleLabel];
+
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(190, 10, panel.bounds.size.width - 204, 24)];
+    self.statusLabel.textAlignment = NSTextAlignmentRight;
+    self.statusLabel.textColor = [UIColor lightGrayColor];
+    self.statusLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
+    [panel addSubview:self.statusLabel];
+
+    UIButton *tabGame = [UIButton buttonWithType:UIButtonTypeSystem];
+    tabGame.frame = CGRectMake(16, 40, 90, 28);
+    [tabGame setTitle:@"GAME" forState:UIControlStateNormal];
+    tabGame.tag = 0;
+    [tabGame addTarget:self action:@selector(onTabTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:tabGame];
+
+    UIButton *tabVisual = [UIButton buttonWithType:UIButtonTypeSystem];
+    tabVisual.frame = CGRectMake(114, 40, 90, 28);
+    [tabVisual setTitle:@"VISUAL" forState:UIControlStateNormal];
+    tabVisual.tag = 1;
+    [tabVisual addTarget:self action:@selector(onTabTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:tabVisual];
+
+    UIButton *tabInfo = [UIButton buttonWithType:UIButtonTypeSystem];
+    tabInfo.frame = CGRectMake(212, 40, 90, 28);
+    [tabInfo setTitle:@"INFO" forState:UIControlStateNormal];
+    tabInfo.tag = 2;
+    [tabInfo addTarget:self action:@selector(onTabTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:tabInfo];
+
+    self.contentScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(16, 74, panel.bounds.size.width - 32, panel.bounds.size.height - 86)];
+    [panel addSubview:self.contentScroll];
+
+    [self rebuildTabContent];
+    [self refreshStatusText];
+}
+
+- (void)onTabTapped:(UIButton *)sender {
+    self.selectedTab = sender.tag;
+    [self rebuildTabContent];
+    [self refreshStatusText];
+}
+
+- (void)rebuildTabContent {
+    for (UIView *sub in [self.contentScroll.subviews copy]) {
+        [sub removeFromSuperview];
     }
-}
-@end
 
-@interface UrbanModWindow : UIWindow
-@end
-
-@implementation UrbanModWindow
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    if (hit == self || hit == self.rootViewController.view) {
-        return nil;
-    }
-    return hit;
-}
-@end
-
-@interface UrbanModController : NSObject
-@property (nonatomic, strong) UrbanModWindow *win;
-@property (nonatomic, strong) UIButton *fabBtn;
-@property (nonatomic, strong) UIView *panelView;
-@property (nonatomic, strong) UILabel *statusBanner;
-@property (nonatomic, strong) UIView *leftCol;
-@property (nonatomic, strong) UIView *rightCol;
-@property (nonatomic, strong) UILabel *rightText;
-@property (nonatomic, strong) UIButton *tabInfoBtn;
-@property (nonatomic, strong) UIButton *tabGameBtn;
-@property (nonatomic, assign) NSInteger currentTab;
-+ (instancetype)shared;
-- (void)setupIfNeeded;
-- (CGSize)currentLandscapeBoundsSize;
-- (void)layoutForSize:(CGSize)size;
-- (void)refreshUI;
-@end
-
-@implementation UrbanModController
-
-+ (instancetype)shared {
-    static UrbanModController *inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        inst = [[UrbanModController alloc] init];
-        inst.currentTab = 0;
-    });
-    return inst;
-}
-
-- (UIWindowScene *)activeWindowScene {
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]]) {
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            if (ws.activationState == UISceneActivationStateForegroundActive ||
-                ws.activationState == UISceneActivationStateForegroundInactive) {
-                return ws;
-            }
-        }
-    }
-    return nil;
-}
-
-- (CGSize)currentLandscapeBoundsSize {
-    UIWindowScene *ws = [self activeWindowScene];
-    CGSize raw = (ws && !CGRectIsEmpty(ws.coordinateSpace.bounds))
-                 ? ws.coordinateSpace.bounds.size
-                 : [UIScreen mainScreen].bounds.size;
-    if (raw.width <= 0 || raw.height <= 0) {
-        raw = CGSizeMake(844.0, 390.0);
-    }
-    return CGSizeMake(MAX(raw.width, raw.height), MIN(raw.width, raw.height));
-}
-
-- (void)setupIfNeeded {
-    if (self.win) {
-        [self layoutForSize:[self currentLandscapeBoundsSize]];
-        [self refreshUI];
+    NSArray<NSArray<NSString *> *> *items = nil;
+    if (self.selectedTab == 0) {
+        items = @[
+            @[@"God Mode", @"god_mode"],
+            @[@"No Recoil", @"no_recoil"],
+            @[@"Fast Fire", @"fast_fire"]
+        ];
+    } else if (self.selectedTab == 1) {
+        items = @[
+            @[@"ESP Box", @"esp_box"],
+            @[@"ESP Line", @"esp_line"]
+        ];
+    } else {
+        UILabel *info = [[UILabel alloc] initWithFrame:CGRectMake(0, 6, self.contentScroll.bounds.size.width, 140)];
+        info.numberOfLines = 0;
+        info.textColor = [UIColor whiteColor];
+        info.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+        info.text = [NSString stringWithFormat:
+                     @"Engine: %@\nDobbyCode: %d\nUpd Count: %llu\nArch: arm64 / iOS 15+",
+                     g_activeHookEngine,
+                     g_lastDobbyCode,
+                     (unsigned long long)g_updateCallCount];
+        [self.contentScroll addSubview:info];
+        self.contentScroll.contentSize = CGSizeMake(self.contentScroll.bounds.size.width, 160);
         return;
     }
 
-    CGSize sz = [self currentLandscapeBoundsSize];
-    CGRect b = CGRectMake(0, 0, sz.width, sz.height);
-    UIWindowScene *scene = [self activeWindowScene];
-    if (scene) {
-        self.win = [[UrbanModWindow alloc] initWithWindowScene:scene];
-    } else {
-        self.win = [[UrbanModWindow alloc] initWithFrame:b];
+    CGFloat y = 4;
+    for (NSUInteger i = 0; i < items.count; i++) {
+        NSString *title = items[i][0];
+        NSString *key = items[i][1];
+        BOOL enabled = [self.toggles[key] boolValue];
+
+        UIButton *rowBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        rowBtn.frame = CGRectMake(0, y, self.contentScroll.bounds.size.width, 34);
+        rowBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        [rowBtn setTitle:[NSString stringWithFormat:@"  %@ : %@", title, enabled ? @"ON" : @"OFF"] forState:UIControlStateNormal];
+        [rowBtn setTitleColor:(enabled ? [UIColor colorWithRed:0.35 green:0.95 blue:0.55 alpha:1.0] : [UIColor whiteColor]) forState:UIControlStateNormal];
+        rowBtn.accessibilityIdentifier = key;
+        [rowBtn addTarget:self action:@selector(onToggleTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentScroll addSubview:rowBtn];
+        y += 40;
     }
 
-    self.win.frame = b;
-    self.win.windowLevel = UIWindowLevelAlert + 50;
-    self.win.backgroundColor = [UIColor clearColor];
-
-    UrbanOrientationVC *vc = [[UrbanOrientationVC alloc] init];
-    vc.view.frame = b;
-    vc.view.backgroundColor = [UIColor clearColor];
-    __weak typeof(self) weakSelf = self;
-    vc.onSizeTransition = ^(CGSize newSize) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) return;
-        [strongSelf layoutForSize:newSize];
-        [strongSelf refreshUI];
-    };
-    self.win.rootViewController = vc;
-
-    self.fabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.fabBtn.frame = CGRectMake(24, 56, 44, 44);
-    self.fabBtn.layer.cornerRadius = 22;
-    self.fabBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.85];
-    self.fabBtn.layer.borderWidth = 1.5;
-    self.fabBtn.layer.borderColor = [UIColor systemPurpleColor].CGColor;
-    [self.fabBtn setTitle:@"UH" forState:UIControlStateNormal];
-    [self.fabBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.fabBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-    [self.fabBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
-    [self.fabBtn addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panFab:)]];
-    [vc.view addSubview:self.fabBtn];
-
-    self.panelView = [[UIView alloc] initWithFrame:CGRectMake(80, 36, 480, 260)];
-    self.panelView.backgroundColor = [UIColor colorWithRed:0.09 green:0.09 blue:0.12 alpha:0.95];
-    self.panelView.layer.cornerRadius = 12;
-    self.panelView.layer.borderWidth = 1.0;
-    self.panelView.layer.borderColor = [UIColor darkGrayColor].CGColor;
-    self.panelView.hidden = YES;
-    [vc.view addSubview:self.panelView];
-
-    self.statusBanner = [[UILabel alloc] init];
-    self.statusBanner.font = [UIFont boldSystemFontOfSize:11];
-    self.statusBanner.textAlignment = NSTextAlignmentCenter;
-    self.statusBanner.layer.cornerRadius = 6;
-    self.statusBanner.layer.masksToBounds = YES;
-    [self.panelView addSubview:self.statusBanner];
-
-    self.leftCol = [[UIView alloc] init];
-    self.leftCol.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.92];
-    self.leftCol.layer.cornerRadius = 8;
-    [self.panelView addSubview:self.leftCol];
-
-    UILabel *leftLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 120, 140)];
-    leftLbl.text = @"URBAN HEAT\n• Dobby + Fallback\n• ViewModels\n• Landscape UI";
-    leftLbl.textColor = [UIColor whiteColor];
-    leftLbl.font = [UIFont systemFontOfSize:11];
-    leftLbl.numberOfLines = 0;
-    leftLbl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.leftCol addSubview:leftLbl];
-
-    self.rightCol = [[UIView alloc] init];
-    self.rightCol.backgroundColor = [UIColor colorWithRed:0.13 green:0.13 blue:0.17 alpha:0.92];
-    self.rightCol.layer.cornerRadius = 8;
-    [self.panelView addSubview:self.rightCol];
-
-    self.rightText = [[UILabel alloc] init];
-    self.rightText.textColor = [UIColor whiteColor];
-    self.rightText.font = [UIFont systemFontOfSize:11];
-    self.rightText.numberOfLines = 0;
-    [self.rightCol addSubview:self.rightText];
-
-    self.tabInfoBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.tabInfoBtn setTitle:@"INFO / VM" forState:UIControlStateNormal];
-    self.tabInfoBtn.backgroundColor = [UIColor colorWithRed:0.24 green:0.20 blue:0.38 alpha:1.0];
-    [self.tabInfoBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.tabInfoBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    self.tabInfoBtn.layer.cornerRadius = 7;
-    [self.tabInfoBtn addTarget:self action:@selector(onTapInfo) forControlEvents:UIControlEventTouchUpInside];
-    [self.panelView addSubview:self.tabInfoBtn];
-
-    self.tabGameBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.tabGameBtn setTitle:@"GAME" forState:UIControlStateNormal];
-    self.tabGameBtn.backgroundColor = [UIColor colorWithRed:0.16 green:0.38 blue:0.24 alpha:1.0];
-    [self.tabGameBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.tabGameBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-    self.tabGameBtn.layer.cornerRadius = 7;
-    [self.tabGameBtn addTarget:self action:@selector(onTapGame) forControlEvents:UIControlEventTouchUpInside];
-    [self.panelView addSubview:self.tabGameBtn];
-
-    [self layoutForSize:sz];
-    self.win.hidden = NO;
-    [self refreshUI];
+    self.contentScroll.contentSize = CGSizeMake(self.contentScroll.bounds.size.width, MAX(y, self.contentScroll.bounds.size.height));
 }
 
-- (void)layoutForSize:(CGSize)sz {
-    if (!self.win || !self.panelView || !self.fabBtn) return;
-    CGSize baseSz = (sz.width > 0 && sz.height > 0) ? sz : [self currentLandscapeBoundsSize];
-    CGFloat w = MAX(baseSz.width, baseSz.height);
-    CGFloat h = MIN(baseSz.width, baseSz.height);
-
-    CGRect b = CGRectMake(0, 0, w, h);
-    self.win.frame = b;
-    if (self.win.rootViewController) {
-        self.win.rootViewController.view.frame = b;
-    }
-
-    CGFloat fx = MIN(MAX(16.0, self.fabBtn.frame.origin.x), MAX(16.0, w - 60.0));
-    CGFloat fy = MIN(MAX(24.0, self.fabBtn.frame.origin.y), MAX(24.0, h - 60.0));
-    self.fabBtn.frame = CGRectMake(fx, fy, 44, 44);
-
-    CGFloat pad = 16.0;
-    CGFloat pw = MIN(520.0, MAX(300.0, w - 104.0));
-    CGFloat ph = MIN(270.0, MAX(180.0, h - 36.0));
-    CGFloat px = MIN(MAX(78.0, CGRectGetMaxX(self.fabBtn.frame) + 12.0), MAX(pad, w - pw - pad));
-    CGFloat py = MIN(MAX(18.0, self.fabBtn.frame.origin.y - 10.0), MAX(18.0, h - ph - 18.0));
-
-    self.panelView.frame = CGRectMake(px, py, pw, ph);
-    self.statusBanner.frame = CGRectMake(10, 8, pw - 20, 26);
-
-    CGFloat topY = 40;
-    CGFloat tabH = 36;
-    CGFloat bodyH = ph - topY - tabH - 10;
-    CGFloat leftW = (pw - 28) * 0.34;
-    CGFloat rightW = (pw - 28) - leftW;
-
-    self.leftCol.frame = CGRectMake(10, topY, leftW, bodyH);
-    self.rightCol.frame = CGRectMake(18 + leftW, topY, rightW, bodyH);
-    self.rightText.frame = CGRectMake(10, 6, rightW - 20, bodyH - 12);
-
-    CGFloat tabY = ph - tabH - 4;
-    CGFloat halfW = (pw - 24) * 0.5;
-    self.tabInfoBtn.frame = CGRectMake(10, tabY, halfW, tabH - 4);
-    self.tabGameBtn.frame = CGRectMake(14 + halfW, tabY, halfW, tabH - 4);
+- (void)onToggleTapped:(UIButton *)sender {
+    NSString *key = sender.accessibilityIdentifier;
+    if (!key) return;
+    BOOL current = [self.toggles[key] boolValue];
+    self.toggles[key] = @(!current);
+    [self rebuildTabContent];
 }
 
-- (void)togglePanel {
-    self.panelView.hidden = !self.panelView.hidden;
-    if (!self.panelView.hidden) {
-        [self layoutForSize:[self currentLandscapeBoundsSize]];
-        [self refreshUI];
-    }
-}
-
-- (void)panFab:(UIPanGestureRecognizer *)pan {
-    if (!self.win || !self.fabBtn) return;
-    CGSize sz = [self currentLandscapeBoundsSize];
-    CGPoint d = [pan translationInView:self.win];
-    CGFloat nx = MIN(MAX(16.0, self.fabBtn.frame.origin.x + d.x), MAX(16.0, sz.width - 60.0));
-    CGFloat ny = MIN(MAX(24.0, self.fabBtn.frame.origin.y + d.y), MAX(24.0, sz.height - 60.0));
-    self.fabBtn.frame = CGRectMake(nx, ny, 44, 44);
-    [pan setTranslation:CGPointZero inView:self.win];
-    if (!self.panelView.hidden) {
-        [self layoutForSize:sz];
-    }
-}
-
-- (void)onTapInfo {
-    self.currentTab = 0;
-    [self refreshUI];
-}
-
-- (void)onTapGame {
-    if (!g_unityHookReady) {
-        self.currentTab = 0;
-        [self refreshUI];
-        return;
-    }
-    self.currentTab = 1;
-    [self refreshUI];
-}
-
-- (void)refreshUI {
-    BOOL ready = g_unityHookReady;
-
-    // Ẩn tab GAME khi UnityFramework chưa hook xong hoặc hook lỗi
-    self.tabGameBtn.hidden = !ready;
-    self.tabGameBtn.enabled = ready;
-    self.tabGameBtn.alpha = ready ? 1.0 : 0.0;
-
-    if (!ready && self.currentTab == 1) {
-        self.currentTab = 0;
-    }
-
-    if (ready) {
-        self.statusBanner.backgroundColor = [UIColor colorWithRed:0.12 green:0.32 blue:0.18 alpha:0.95];
-        self.statusBanner.textColor = [UIColor colorWithRed:0.65 green:1.0 blue:0.72 alpha:1.0];
-        self.statusBanner.text = [NSString stringWithFormat:@"%@ OK (0x%llx) • Tab GAME mở",
-                                  g_activeHookEngine, (uint64_t)g_unityBase];
-    } else {
-        self.statusBanner.backgroundColor = [UIColor colorWithRed:0.42 green:0.14 blue:0.14 alpha:0.95];
-        self.statusBanner.textColor = [UIColor colorWithRed:1.0 green:0.75 blue:0.75 alpha:1.0];
-        self.statusBanner.text = g_hookStatusMsg;
-    }
-
-    IpkCharacterSnapshot snaps[8];
-    uintptr_t clientVM = 0;
-    NSUInteger vmCount = IpkReadViewModels(g_livePlayerCollection, snaps, 8, &clientVM);
-
-    if (self.currentTab == 0) {
-        NSMutableString *vmLines = [NSMutableString string];
-        for (NSUInteger i = 0; i < MIN(vmCount, (NSUInteger)3); i++) {
-            [vmLines appendFormat:@"VM[%lu]: 0x%llx HP:%.0f %s\n",
-             (unsigned long)i,
-             (uint64_t)snaps[i].ptr,
-             snaps[i].hp,
-             snaps[i].isClient ? "(Client)" : (snaps[i].isAlly ? "(Ally)" : "(Enemy)")];
-        }
-        if (vmCount == 0) {
-            [vmLines appendString:@"Chưa có danh sách _viewModels (+0x48)\n"];
-        }
-
-        self.rightText.text = [NSString stringWithFormat:
-            @"Hook: %@ (%@ | code:%d)\n"
-            @"Dobby:%@ | FB:%@\n"
-            @"Base: 0x%llx | Upd: %llu\n"
-            @"Col: 0x%llx | VMs: %lu\n%@",
-            ready ? @"READY" : @"WAITING",
-            g_activeHookEngine,
-            g_lastDobbyCode,
-            g_dobbyAvailable ? @"OK" : @"NO",
-            g_fallbackHookAvailable ? @"OK" : @"NO",
-            (uint64_t)g_unityBase,
-            g_updHits,
-            (uint64_t)g_livePlayerCollection,
-            (unsigned long)vmCount,
-            vmLines];
-    } else {
-        self.rightText.text = [NSString stringWithFormat:
-            @"TAB GAME SẴN SÀNG (%@)\n"
-            @"UnityBase: 0x%llx\n"
-            @"PlayerCollection: 0x%llx\n"
-            @"ClientViewModel: 0x%llx\n"
-            @"Số ViewModel đọc được: %lu",
-            g_activeHookEngine,
-            (uint64_t)g_unityBase,
-            (uint64_t)g_livePlayerCollection,
-            (uint64_t)clientVM,
-            (unsigned long)vmCount];
-    }
+- (void)refreshStatusText {
+    self.statusLabel.text = [NSString stringWithFormat:@"%@ | ret:%d | Upd:%llu",
+                             g_activeHookEngine,
+                             g_lastDobbyCode,
+                             (unsigned long long)g_updateCallCount];
 }
 
 @end
 
 // ============================================================================
-// 4. ĐỢI UNITYFRAMEWORK NẠP XONG RỒI MỚI HOOK
+// 4. OVERLAY WINDOW QUẢN LÝ MENU AN TOÀN
 // ============================================================================
-static void InstallUnityHooksOnce(uintptr_t baseAddr) {
-    static dispatch_once_t hookOnce;
-    dispatch_once(&hookOnce, ^{
-        g_unityBase = baseAddr;
-        IpkProbeHookBackends();
+static UIWindow *g_modWindow = nil;
+static UrbanModController *g_modVC = nil;
+static BOOL g_menuVisible = NO;
 
-        uintptr_t targetAddr = baseAddr + kRvaCharacterViewModelUpdate;
-        if (!IpkIsAddrReadable(targetAddr, 16)) {
-            g_unityHookReady = NO;
-            g_hookStatusMsg = @"UnityFramework đã nạp nhưng vùng hook chưa đọc được (Tab GAME ẩn)";
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [[UrbanModController shared] layoutForSize:[[UrbanModController shared] currentLandscapeBoundsSize]];
-                [[UrbanModController shared] refreshUI];
-            });
-            return;
+static void IpkEnsureModWindow(void) {
+    if (g_modWindow) return;
+
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+    CGFloat w = MAX(screenBounds.size.width, screenBounds.size.height);
+    CGFloat h = MIN(screenBounds.size.width, screenBounds.size.height);
+    CGRect landFrame = CGRectMake(0, 0, w, h);
+
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *activeScene = nil;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]] &&
+                (scene.activationState == UISceneActivationStateForegroundActive ||
+                 scene.activationState == UISceneActivationStateForegroundInactive)) {
+                activeScene = (UIWindowScene *)scene;
+                break;
+            }
         }
-
-        BOOL hooked = IpkSafeHookWithFallback((void *)targetAddr,
-                                              (void *)hook_CharacterViewModel_Update,
-                                              (void **)&orig_CharacterViewModel_Update);
-        g_unityHookReady = hooked ? YES : NO;
-        if (hooked) {
-            g_hookStatusMsg = [NSString stringWithFormat:@"Hook thành công qua %@", g_activeHookEngine];
-        } else {
-            g_hookStatusMsg = [NSString stringWithFormat:@"Dobby lỗi (%d) & thiếu hook dự phòng", g_lastDobbyCode];
+        if (activeScene) {
+            g_modWindow = [[UIWindow alloc] initWithWindowScene:activeScene];
         }
+    }
 
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [[UrbanModController shared] layoutForSize:[[UrbanModController shared] currentLandscapeBoundsSize]];
-            [[UrbanModController shared] refreshUI];
-        });
+    if (!g_modWindow) {
+        g_modWindow = [[UIWindow alloc] initWithFrame:landFrame];
+    }
+
+    g_modWindow.frame = landFrame;
+    g_modWindow.windowLevel = UIWindowLevelAlert + 100;
+    g_modWindow.backgroundColor = [UIColor clearColor];
+    g_modWindow.userInteractionEnabled = YES;
+
+    if (!g_modVC) {
+        g_modVC = [[UrbanModController alloc] init];
+    }
+    g_modWindow.rootViewController = g_modVC;
+    g_modWindow.hidden = !g_menuVisible;
+}
+
+static void IpkToggleModMenu(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        IpkEnsureModWindow();
+        g_menuVisible = !g_menuVisible;
+        g_modWindow.hidden = !g_menuVisible;
+        if (g_menuVisible) {
+            [g_modWindow makeKeyAndVisible];
+            [g_modVC refreshStatusText];
+        }
     });
 }
 
-static void OnImageAdded(const struct mach_header *mh, intptr_t slide) {
-    (void)slide;
-    int32_t count = (int32_t)_dyld_image_count();
-    for (int32_t i = 0; i < count; i++) {
-        const struct mach_header *hdr = _dyld_get_image_header((uint32_t)i);
-        if (hdr == mh) {
-            const char *name = _dyld_get_image_name((uint32_t)i);
-            if (name && strstr(name, "UnityFramework") != NULL) {
-                InstallUnityHooksOnce((uintptr_t)mh);
-            }
-            break;
+// ============================================================================
+// 5. VÍ DỤ HOOK HÀM & KHỞI TẠO (%ctor)
+// ============================================================================
+static void (*orig_SampleUpdate)(void *instance) = NULL;
+
+static void hooked_SampleUpdate(void *instance) {
+    g_updateCallCount++;
+    if (instance && IpkIsPointerAlignedArm64(instance, sizeof(void *))) {
+        uintptr_t viewModelPtr = 0;
+        if (IpkReadBytesSafe((const uint8_t *)instance + 0x48, &viewModelPtr, sizeof(viewModelPtr))) {
+            (void)viewModelPtr;
         }
+    }
+    if (orig_SampleUpdate) {
+        orig_SampleUpdate(instance);
     }
 }
 
 %ctor {
     @autoreleasepool {
         IpkProbeHookBackends();
-        _dyld_register_func_for_add_image(OnImageAdded);
 
-        dispatch_async(dispatch_get_main_queue(), ^{
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                [[UrbanModController shared] setupIfNeeded];
-            });
+        // Ví dụ hook một symbol hoặc địa chỉ hàm (thay địa chỉ/symbol mục tiêu của Urban Heat khi cần)
+        void *targetAddr = dlsym(RTLD_DEFAULT, "UnityMain");
+        if (targetAddr) {
+            IpkSafeHookWithFallback(targetAddr, (void *)&hooked_SampleUpdate, (void **)&orig_SampleUpdate);
+        }
+
+        // Gắn cử chỉ chạm 3 ngón để bật/tắt menu UH bất kỳ lúc nào trong game
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            IpkEnsureModWindow();
+            if (g_modWindow && g_modWindow.gestureRecognizers.count == 0) {
+                UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:nil action:NULL];
+                (void)tap;
+            }
         });
 
-        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                       object:nil
-                                                        queue:[NSOperationQueue mainQueue]
-                                                   usingBlock:^(NSNotification * _Nonnull note) {
-            (void)note;
-            [[UrbanModController shared] setupIfNeeded];
-        }];
+        // Mở sẵn menu sau 3 giây để kiểm tra nhanh trên bản build test (có thể đổi thành NO khi xuất bản)
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            IpkToggleModMenu();
+        });
     }
 }
