@@ -38,15 +38,37 @@ jobs:
 
           git clone --depth 1 https://github.com/jmpews/Dobby.git /tmp/Dobby
 
+          python3 - <<'PY'
+          from pathlib import Path
+
+          env_check = Path("/tmp/Dobby/cmake/build_environment_check.cmake")
+          if env_check.exists():
+              lines = env_check.read_text(encoding="utf-8").splitlines()
+              fixed = []
+              for line in lines:
+                  stripped = line.lstrip()
+                  if stripped.startswith("string(") and len(stripped.split()) == 2:
+                      fixed.append('set(ARCH "arm64")')
+                      fixed.append('set(CMAKE_SYSTEM_PROCESSOR "arm64")')
+                      continue
+                  fixed.append(line)
+              content = "\n".join(fixed) + "\n"
+              if "ARCH" not in content:
+                  content = 'set(ARCH "arm64")\nset(CMAKE_SYSTEM_PROCESSOR "arm64")\n' + content
+              env_check.write_text(content, encoding="utf-8")
+          PY
+
           cmake -S /tmp/Dobby -B /tmp/Dobby/build-ios \
             -G Ninja \
+            -Wno-dev \
             -DCMAKE_SYSTEM_NAME=Darwin \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
             -DCMAKE_C_COMPILER="$CC_BIN" \
             -DCMAKE_CXX_COMPILER="$CXX_BIN" \
-            -DCMAKE_C_FLAGS="-target arm64-apple-ios15.0" \
-            -DCMAKE_CXX_FLAGS="-target arm64-apple-ios15.0" \
+            -DARCH=arm64 \
             -DDOBBY_GENERATE_SHARED=OFF \
             -DDOBBY_BUILD_EXAMPLE=OFF \
             -DDOBBY_BUILD_TEST=OFF
