@@ -1,12 +1,42 @@
+name: Build KS Tweak Ubuntu
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make git curl wget unzip xz-utils cmake ninja-build clang lld libssl-dev libxml2-dev libbz2-dev liblzma-dev fakeroot dpkg
+
+      - name: Setup Theos (Official Script)
+        run: |
+          export THEOS=$GITHUB_WORKSPACE/theos
+          export CI=1
+
+          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o install-theos.sh
+          sed -i 's/apt install -y build-essential/apt install -y build-essential libxml2-dev/g' install-theos.sh
+
+          bash install-theos.sh
+
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          echo "$THEOS/bin" >> $GITHUB_PATH
+
       - name: Build Static Dobby (arm64 iOS)
         run: |
           set -e
           export THEOS="$GITHUB_WORKSPACE/theos"
 
-          sudo apt-get update
-          sudo apt-get install -y clang lld
-
-          # Tìm toolchain đã có của Theos hoặc tải gói iOS toolchain cho Linux nếu thư mục toolchain trống
           TC_CLANG=$(find "$THEOS/toolchain" -type f \( -name "*clang*" -o -name "clang" \) ! -name "*.h" 2>/dev/null | grep -E "bin/.*clang$" | head -n 1 || true)
           TC_CLANGXX=$(find "$THEOS/toolchain" -type f \( -name "*clang++*" -o -name "clang++" \) ! -name "*.h" 2>/dev/null | grep -E "bin/.*clang\+\+$" | head -n 1 || true)
 
@@ -24,7 +54,6 @@
             TC_CLANGXX=$(find "$THEOS/toolchain" -type f -name "clang++" 2>/dev/null | head -n 1 || true)
           fi
 
-          # Dự phòng cuối cùng nếu chưa có binary riêng trong toolchain
           if [ -z "$TC_CLANG" ]; then
             TC_CLANG=$(command -v clang || true)
           fi
@@ -63,3 +92,28 @@
           test -f "$LIB_PATH"
           cp "$LIB_PATH" "$GITHUB_WORKSPACE/libs/libdobby.a"
           ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
+
+      - name: Build Tweak
+        run: |
+          export THEOS="$GITHUB_WORKSPACE/theos"
+          make clean
+          make package DEBUG=0 FINALPACKAGE=1
+
+      - name: Extract and Upload Artifacts
+        run: |
+          mkdir -p extracted
+          dpkg-deb -x packages/*.deb extracted/ || true
+
+          find extracted -name "*.dylib" -exec cp {} . \;
+
+          echo "=== KẾT QUẢ BUILD ==="
+          ls -la *.dylib
+          ls -la packages/*.deb
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kuboom-Tweak-Outputs
+          path: |
+            packages/*.deb
+            *.dylib
