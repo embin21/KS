@@ -61,15 +61,9 @@ static IpkDobbyHookFn IpkResolveDobbyHook(void) {
     static IpkDobbyHookFn s_dobby = NULL;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-#if defined(DobbyHook)
-        s_dobby = (IpkDobbyHookFn)&DobbyHook;
-#else
-        if (DobbyHook != NULL) {
-            s_dobby = &DobbyHook;
-        }
-#endif
+        s_dobby = (IpkDobbyHookFn)IpkFindSymbolAcrossLoadedImages("DobbyHook", "dobby");
         if (!s_dobby) {
-            s_dobby = (IpkDobbyHookFn)IpkFindSymbolAcrossLoadedImages("DobbyHook", "dobby");
+            s_dobby = (IpkDobbyHookFn)IpkFindSymbolAcrossLoadedImages("DobbyHook", "hook");
         }
         if (!s_dobby) {
             s_dobby = (IpkDobbyHookFn)IpkFindSymbolAcrossLoadedImages("DobbyHook", NULL);
@@ -77,7 +71,6 @@ static IpkDobbyHookFn IpkResolveDobbyHook(void) {
     });
     return s_dobby;
 }
-
 static IpkMSHookFn IpkResolveFallbackMSHook(void) {
     static IpkMSHookFn s_ms = NULL;
     static dispatch_once_t onceToken;
