@@ -28,11 +28,21 @@ jobs:
           curl -fL -o /tmp/iPhoneOS16.5.sdk.tar.xz "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
           tar -xf /tmp/iPhoneOS16.5.sdk.tar.xz -C "$THEOS/sdks/"
 
+          # Tạo toolchain bin cho Theos trên Linux để trỏ tới clang / clang++ / ld.lld
+          mkdir -p "$THEOS/toolchain/linux/iphone/bin"
+          ln -sf /usr/bin/clang "$THEOS/toolchain/linux/iphone/bin/clang"
+          ln -sf /usr/bin/clang++ "$THEOS/toolchain/linux/iphone/bin/clang++"
+          ln -sf /usr/bin/ld.lld "$THEOS/toolchain/linux/iphone/bin/ld"
+          ln -sf /usr/bin/llvm-ar "$THEOS/toolchain/linux/iphone/bin/ar"
+          ln -sf /usr/bin/llvm-ranlib "$THEOS/toolchain/linux/iphone/bin/ranlib"
+
           curl -fL -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_linux_x86_64"
           chmod +x /tmp/ldid
           sudo mv /tmp/ldid /usr/local/bin/ldid
 
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "CC=/usr/bin/clang" >> "$GITHUB_ENV"
+          echo "CXX=/usr/bin/clang++" >> "$GITHUB_ENV"
           echo "$THEOS/bin" >> "$GITHUB_PATH"
 
       - name: Build Static Dobby (arm64 iOS on Ubuntu)
