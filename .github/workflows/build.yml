@@ -1,4 +1,4 @@
-name: Build KS Tweak Ubuntu
+name: Build KS Tweak macOS
 
 on:
   push:
@@ -7,51 +7,34 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: macos-latest
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Dependencies
+      - name: Install Build Tools & Theos
         run: |
-          sudo apt-get update
-          sudo apt-get install -y make git curl wget unzip xz-utils cmake ninja-build libssl-dev libxml2-dev libbz2-dev liblzma-dev fakeroot dpkg
-
-      - name: Setup Theos (Official Script)
-        run: |
-          export THEOS=$GITHUB_WORKSPACE/theos
+          set -e
+          brew install cmake ninja ldid
+          export THEOS="$GITHUB_WORKSPACE/theos"
           export CI=1
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
 
-          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o install-theos.sh
-          sed -i 's/apt install -y build-essential/apt install -y build-essential libxml2-dev/g' install-theos.sh
-
-          bash install-theos.sh
-
-          echo "THEOS=$THEOS" >> $GITHUB_ENV
-          echo "$THEOS/bin" >> $GITHUB_PATH
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
 
       - name: Build Static Dobby (arm64 iOS)
         run: |
           set -e
-          export THEOS="$GITHUB_WORKSPACE/theos"
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          CC_BIN=$(xcrun --sdk iphoneos --find clang)
+          CXX_BIN=$(xcrun --sdk iphoneos --find clang++)
 
-          CLANG_TC=$(find "$THEOS/toolchain" -type f -name "clang" 2>/dev/null | head -n 1 || true)
-          CLANGXX_TC=$(find "$THEOS/toolchain" -type f -name "clang++" 2>/dev/null | head -n 1 || true)
-          LD_MACH=$(find "$THEOS/toolchain" -type f \( -name "*ld*" -o -name "ld64*" \) 2>/dev/null | head -n 1 || true)
-
-          echo "CLANG_TC=$CLANG_TC"
-          echo "CLANGXX_TC=$CLANGXX_TC"
-          echo "LD_MACH=$LD_MACH"
-
-          if [ -z "$CLANG_TC" ] || [ -z "$CLANGXX_TC" ] || [ -z "$LD_MACH" ]; then
-            echo "::error::Runner Ubuntu hiện tại thiếu iOS toolchain/linker Mach-O (ld64/darwin ld) trong $THEOS/toolchain. Nên dùng runner macos-latest hoặc cung cấp iOS toolchain có Darwin linker."
-            exit 1
-          fi
-
-          SDK_PATH=$(find "$THEOS/sdks" -maxdepth 2 -name "iPhoneOS*.sdk" | sort -V | tail -n 1)
           echo "SDK_PATH=$SDK_PATH"
+          echo "CC_BIN=$CC_BIN"
+          echo "CXX_BIN=$CXX_BIN"
 
           git clone --depth 1 https://github.com/jmpews/Dobby.git /tmp/Dobby
 
@@ -60,15 +43,15 @@ jobs:
             -DCMAKE_SYSTEM_NAME=Darwin \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
-            -DCMAKE_C_COMPILER="$CLANG_TC" \
-            -DCMAKE_CXX_COMPILER="$CLANGXX_TC" \
-            -DCMAKE_C_FLAGS="-target arm64-apple-ios15.0 -fuse-ld=$LD_MACH" \
-            -DCMAKE_CXX_FLAGS="-target arm64-apple-ios15.0 -fuse-ld=$LD_MACH" \
+            -DCMAKE_C_COMPILER="$CC_BIN" \
+            -DCMAKE_CXX_COMPILER="$CXX_BIN" \
+            -DCMAKE_C_FLAGS="-target arm64-apple-ios15.0" \
+            -DCMAKE_CXX_FLAGS="-target arm64-apple-ios15.0" \
             -DDOBBY_GENERATE_SHARED=OFF \
             -DDOBBY_BUILD_EXAMPLE=OFF \
             -DDOBBY_BUILD_TEST=OFF
 
-          cmake --build /tmp/Dobby/build-ios -j$(nproc)
+          cmake --build /tmp/Dobby/build-ios -j$(sysctl -n hw.ncpu)
 
           mkdir -p "$GITHUB_WORKSPACE/include" "$GITHUB_WORKSPACE/libs"
           cp /tmp/Dobby/include/dobby.h "$GITHUB_WORKSPACE/include/"
@@ -77,27 +60,41 @@ jobs:
           cp "$LIB_PATH" "$GITHUB_WORKSPACE/libs/libdobby.a"
           ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
 
-      - name: Build Tweak
+      - name: Build KS Dylib & Package
+        env:
+          THEOS_DEVICE_IP: 127.0.0.1
         run: |
+          set -e
           export THEOS="$GITHUB_WORKSPACE/theos"
           make clean
-          make package DEBUG=0 FINALPACKAGE=1
+          make package DEBUG=0 FINALPACKAGE=1 || make -j$(sysctl -n hw.ncpu)
 
-      - name: Extract and Upload Artifacts
+      - name: Extract and Prepare Artifacts
         run: |
-          mkdir -p extracted
-          dpkg-deb -x packages/*.deb extracted/ || true
+          set -e
+          mkdir -p extracted artifacts_out
 
-          find extracted -name "*.dylib" -exec cp {} . \;
+          if ls packages/*.deb 1>/dev/null 2>&1; then
+            if command -v dpkg-deb >/dev/null 2>&1; then
+              dpkg-deb -x packages/*.deb extracted/ || true
+            else
+              for deb in packages/*.deb; do
+                ar -x "$deb" --output extracted/ 2>/dev/null || true
+                tar -xf extracted/data.tar.* -C extracted/ 2>/dev/null || true
+              done
+            fi
+          fi
 
-          echo "=== KẾT QUẢ BUILD ==="
-          ls -la *.dylib
-          ls -la packages/*.deb
+          find .theos extracted -name "KS.dylib" -exec cp {} artifacts_out/ \; 2>/dev/null || true
+          cp packages/*.deb artifacts_out/ 2>/dev/null || true
+
+          ls -la artifacts_out/
+          file artifacts_out/*.dylib 2>/dev/null || true
+          otool -L artifacts_out/*.dylib 2>/dev/null || true
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Kuboom-Tweak-Outputs
-          path: |
-            packages/*.deb
-            *.dylib
+          name: KS-macOS-Dobby-Outputs
+          path: artifacts_out/*
+          if-no-files-found: error
