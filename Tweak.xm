@@ -8,122 +8,126 @@
 #import <string.h>
 
 #if defined(__has_include)
-#if __has_include(<substrate.h>)
-#import <substrate.h>
+#if __has_include(<dobby.h>)
+#import <dobby.h>
+#elif __has_include("dobby.h")
+#import "dobby.h"
 #endif
 #endif
 
 // ============================================================================
-// 1. FALLBACK MSHookFunction KHI KÝ QUA ESIGN / THIẾU SYMBOL LÚC LINK
+// 1. LỚP HOOK ĐA TẦNG: DOBBY TRƯỚC -> TỰ FALLBACK KHI DOBBY LỖI / KHÔNG CÓ
 // ============================================================================
-typedef void (*IpkMSHookFunctionFn)(void *symbol, void *replace, void **result);
+typedef int (*IpkDobbyHookFn)(void *address, void *replace_call, void **origin_call);
+typedef void (*IpkMSHookFn)(void *symbol, void *replace, void **result);
+typedef int (*IpkSubstrateHookFn)(void *symbol, void *replace, void **result, int *作);
 
-static IpkMSHookFunctionFn IpkResolveMSHookFunction(void) {
-    static IpkMSHookFunctionFn s_fn = NULL;
+#ifndef DOBBY_HAVE_DECL
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern int DobbyHook(void *address, void *replace_call, void **origin_call) __attribute__((weak_import));
+#ifdef __cplusplus
+}
+#endif
+#endif
+
+static volatile BOOL g_dobbyAvailable = NO;
+static volatile BOOL g_fallbackHookAvailable = NO;
+static volatile int g_lastDobbyCode = 0;
+static NSString *g_activeHookEngine = @"NONE";
+
+static void *IpkFindSymbolAcrossLoadedImages(const char *symName, const char *filterKeyword) {
+    if (!symName || symName[0] == '\0') return NULL;
+
+    void *sym = dlsym(RTLD_DEFAULT, symName);
+    if (sym) return sym;
+
+    int32_t count = (int32_t)_dyld_image_count();
+    for (int32_t i = 0; i < count; i++) {
+        const char *imgName = _dyld_get_image_name((uint32_t)i);
+        if (!imgName) continue;
+        if (filterKeyword && strcasestr(imgName, filterKeyword) == NULL) continue;
+
+        void *handle = dlopen(imgName, RTLD_LAZY);
+        if (!handle) continue;
+        void *found = dlsym(handle, symName);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+static IpkDobbyHookFn IpkResolveDobbyHook(void) {
+    static IpkDobbyHookFn s_dobby = NULL;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-#ifdef MSHookFunction
-        s_fn = (IpkMSHookFunctionFn)&MSHookFunction;
-#endif
-        if (!s_fn) {
-            s_fn = (IpkMSHookFunctionFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+#if defined(DobbyHook)
+        s_dobby = (IpkDobbyHookFn)&DobbyHook;
+#else
+        if (DobbyHook != NULL) {
+            s_dobby = &DobbyHook;
         }
-        if (!s_fn) {
-            int32_t count = (int32_t)_dyld_image_count();
-            for (int32_t i = 0; i < count; i++) {
-                const char *imgName = _dyld_get_image_name((uint32_t)i);
-                if (!imgName) continue;
-                if (strstr(imgName, "Substrate") ||
-                    strstr(imgName, "ellekit") ||
-                    strstr(imgName, "substitute") ||
-                    strstr(imgName, "fishhook")) {
-                    void *h = dlopen(imgName, RTLD_LAZY);
-                    if (h) {
-                        IpkMSHookFunctionFn found = (IpkMSHookFunctionFn)dlsym(h, "MSHookFunction");
-                        if (found) {
-                            s_fn = found;
-                            break;
-                        }
-                    }
-                }
-            }
+#endif
+        if (!s_dobby) {
+            s_dobby = (IpkDobbyHookFn)IpkFindSymbolAcrossLoadedImages("DobbyHook", "dobby");
+        }
+        if (!s_dobby) {
+            s_dobby = (IpkDobbyHookFn)IpkFindSymbolAcrossLoadedImages("DobbyHook", NULL);
         }
     });
-    return s_fn;
+    return s_dobby;
 }
 
-static BOOL IpkSafeHookFunction(void *symbol, void *replace, void **result) {
-    if (!symbol || !replace) return NO;
-    IpkMSHookFunctionFn fn = IpkResolveMSHookFunction();
-    if (!fn) return NO;
-    fn(symbol, replace, result);
-    return YES;
+static IpkMSHookFn IpkResolveFallbackMSHook(void) {
+    static IpkMSHookFn s_ms = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        s_ms = (IpkMSHookFn)IpkFindSymbolAcrossLoadedImages("MSHookFunction", "substrate");
+        if (!s_ms) s_ms = (IpkMSHookFn)IpkFindSymbolAcrossLoadedImages("MSHookFunction", "ellekit");
+        if (!s_ms) s_ms = (IpkMSHookFn)IpkFindSymbolAcrossLoadedImages("MSHookFunction", "substitute");
+        if (!s_ms) s_ms = (IpkMSHookFn)IpkFindSymbolAcrossLoadedImages("MSHookFunction", NULL);
+    });
+    return s_ms;
 }
 
-// ============================================================================
-// 2. CẤU HÌNH CHỨC NĂNG MOD & LƯU TRẠNG THÁI (NSUserDefaults)
-// ============================================================================
-typedef struct {
-    BOOL espEnabled;
-    BOOL aimAssistEnabled;
-    BOOL spreadFixEnabled;
-    BOOL fovModEnabled;
-    BOOL enemyOnly;
-    float customFov;
-} IpkModConfig;
+static void IpkProbeHookBackends(void) {
+    g_dobbyAvailable = (IpkResolveDobbyHook() != NULL) ? YES : NO;
+    g_fallbackHookAvailable = (IpkResolveFallbackMSHook() != NULL) ? YES : NO;
+}
 
-static IpkModConfig g_modCfg = {
-    .espEnabled = NO,
-    .aimAssistEnabled = NO,
-    .spreadFixEnabled = NO,
-    .fovModEnabled = NO,
-    .enemyOnly = YES,
-    .customFov = 75.0f
-};
-
-static NSString *const kIpkCfgKeyEsp       = @"IpkUrban_EspEnabled";
-static NSString *const kIpkCfgKeyAim       = @"IpkUrban_AimEnabled";
-static NSString *const kIpkCfgKeySpread    = @"IpkUrban_SpreadEnabled";
-static NSString *const kIpkCfgKeyFov       = @"IpkUrban_FovEnabled";
-static NSString *const kIpkCfgKeyEnemyOnly = @"IpkUrban_EnemyOnly";
-static NSString *const kIpkCfgKeyCustomFov = @"IpkUrban_CustomFov";
-
-static void IpkLoadModConfig(void) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    if ([ud objectForKey:kIpkCfgKeyEsp] != nil)       g_modCfg.espEnabled = [ud boolForKey:kIpkCfgKeyEsp];
-    if ([ud objectForKey:kIpkCfgKeyAim] != nil)       g_modCfg.aimAssistEnabled = [ud boolForKey:kIpkCfgKeyAim];
-    if ([ud objectForKey:kIpkCfgKeySpread] != nil)    g_modCfg.spreadFixEnabled = [ud boolForKey:kIpkCfgKeySpread];
-    if ([ud objectForKey:kIpkCfgKeyFov] != nil)       g_modCfg.fovModEnabled = [ud boolForKey:kIpkCfgKeyFov];
-    if ([ud objectForKey:kIpkCfgKeyEnemyOnly] != nil) g_modCfg.enemyOnly = [ud boolForKey:kIpkCfgKeyEnemyOnly];
-    float savedFov = [ud floatForKey:kIpkCfgKeyCustomFov];
-    if (savedFov >= 50.0f && savedFov <= 120.0f) {
-        g_modCfg.customFov = savedFov;
+static BOOL IpkSafeHookWithFallback(void *symbol, void *replace, void **result) {
+    if (!symbol || !replace) {
+        g_lastDobbyCode = -10;
+        return NO;
     }
-}
 
-static void IpkSaveModConfig(void) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    [ud setBool:g_modCfg.espEnabled forKey:kIpkCfgKeyEsp];
-    [ud setBool:g_modCfg.aimAssistEnabled forKey:kIpkCfgKeyAim];
-    [ud setBool:g_modCfg.spreadFixEnabled forKey:kIpkCfgKeySpread];
-    [ud setBool:g_modCfg.fovModEnabled forKey:kIpkCfgKeyFov];
-    [ud setBool:g_modCfg.enemyOnly forKey:kIpkCfgKeyEnemyOnly];
-    [ud setFloat:g_modCfg.customFov forKey:kIpkCfgKeyCustomFov];
-    [ud synchronize];
-}
+    IpkProbeHookBackends();
+    IpkDobbyHookFn dobbyFn = IpkResolveDobbyHook();
+    if (dobbyFn) {
+        int ret = dobbyFn(symbol, replace, result);
+        g_lastDobbyCode = ret;
+        if (ret == 0) {
+            g_activeHookEngine = @"DobbyHook";
+            return YES;
+        }
+    } else {
+        g_lastDobbyCode = -1;
+    }
 
-static void IpkResetModConfig(void) {
-    g_modCfg.espEnabled = NO;
-    g_modCfg.aimAssistEnabled = NO;
-    g_modCfg.spreadFixEnabled = NO;
-    g_modCfg.fovModEnabled = NO;
-    g_modCfg.enemyOnly = YES;
-    g_modCfg.customFov = 75.0f;
-    IpkSaveModConfig();
+    // Nếu Dobby không có hoặc trả mã lỗi != 0 -> tự chuyển sang MSHookFunction dự phòng
+    IpkMSHookFn msFn = IpkResolveFallbackMSHook();
+    if (msFn) {
+        msFn(symbol, replace, result);
+        g_activeHookEngine = @"MSHook(Fallback)";
+        return YES;
+    }
+
+    g_activeHookEngine = @"FAILED";
+    return NO;
 }
 
 // ============================================================================
-// 3. TRẠNG THÁI HOOK UNITYFRAMEWORK & ĐỌC _viewModels (+0x48)
+// 2. KIỂM TRA CON TRỎ / VÙNG NHỚ & ĐỌC _viewModels (+0x48)
 // ============================================================================
 typedef struct {
     float x;
@@ -142,16 +146,12 @@ typedef struct {
 
 static volatile uintptr_t g_unityBase = 0;
 static volatile BOOL g_unityHookReady = NO;
-static volatile BOOL g_mshookAvailable = NO;
 static volatile uint64_t g_updHits = 0;
 static volatile uintptr_t g_livePlayerCollection = 0;
 static NSString *g_hookStatusMsg = @"Đang chờ nạp UnityFramework... (Tab GAME tạm ẩn)";
 
 // RVA & Offset tham chiếu từ dump.cs của Urban Heat
 static const uintptr_t kRvaCharacterViewModelUpdate = 0x6BA05A4ULL;
-static const uintptr_t kRvaSpreadInterpolate         = 0x24AEFD0ULL;
-static const uintptr_t kRvaCameraSetFov              = 0x8472318ULL;
-
 static const uintptr_t kOffPlayerColViewModels      = 0x48ULL;
 static const uintptr_t kOffPlayerColClientVM        = 0x68ULL;
 static const uintptr_t kOffCharIsClient             = 0xC8ULL;
@@ -167,8 +167,6 @@ static void (*orig_CharacterViewModel_Update)(void *self,
                                             uint64_t entity,
                                             void *rawInputRef,
                                             void *playerCollectionModel) = NULL;
-static float (*orig_Spread_Interpolate)(void *self, float a, float b, float t) = NULL;
-static void (*orig_Camera_set_fieldOfView)(void *cam, float fov) = NULL;
 
 static BOOL IpkIsValidHeapPtr(uintptr_t p) {
     return (p >= 0x100000000ULL && p <= 0x2FFFFFFFFFULL && ((p & 0x7ULL) == 0));
@@ -214,20 +212,6 @@ static void hook_CharacterViewModel_Update(void *self,
     g_updHits++;
     if (orig_CharacterViewModel_Update) {
         orig_CharacterViewModel_Update(self, gameState, entity, rawInputRef, playerCollectionModel);
-    }
-}
-
-static float hook_Spread_Interpolate(void *self, float a, float b, float t) {
-    if (g_unityHookReady && g_modCfg.spreadFixEnabled) {
-        return orig_Spread_Interpolate ? orig_Spread_Interpolate(self, 0.0f, 0.0f, 0.0f) : 0.0f;
-    }
-    return orig_Spread_Interpolate ? orig_Spread_Interpolate(self, a, b, t) : b;
-}
-
-static void hook_Camera_set_fieldOfView(void *cam, float fov) {
-    float targetFov = (g_unityHookReady && g_modCfg.fovModEnabled) ? g_modCfg.customFov : fov;
-    if (orig_Camera_set_fieldOfView) {
-        orig_Camera_set_fieldOfView(cam, targetFov);
     }
 }
 
@@ -285,19 +269,14 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
         IpkReadBytes(vmPtr + kOffCharEyePos, &eye, sizeof(eye));
         IpkReadBytes(vmPtr + kOffCharCenterPos, &center, sizeof(center));
 
-        BOOL isClient = (isClientByte != 0);
-        BOOL isAlly = (isAllyByte != 0);
-        if (g_modCfg.enemyOnly && (isClient || isAlly)) {
-            continue;
-        }
-
         IpkCharacterSnapshot snap;
         snap.ptr = vmPtr;
-        snap.isClient = isClient;
-        snap.isAlly = isAlly;
+        snap.isClient = (isClientByte != 0);
+        snap.isAlly = (isAllyByte != 0);
         snap.hp = hpVal;
         snap.eyePos = eye;
         snap.centerPos = center;
+
         outArr[validCount++] = snap;
     }
 
@@ -305,7 +284,7 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
 }
 
 // ============================================================================
-// 4. GIAO DIỆN KHÔNG ÉP DỌC + ẨN TAB GAME CHƯA HOOK XONG + NÚT CHỨC NĂNG
+// 3. GIAO DIỆN BÁM THEO MÀN HÌNH NGANG + ẨN TAB GAME CHƯA HOOK XONG
 // ============================================================================
 @interface UrbanOrientationVC : UIViewController
 @property (nonatomic, copy) void (^onSizeTransition)(CGSize newSize);
@@ -317,7 +296,7 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
 }
 
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    return UIInterfaceOrientationMaskAllButUpsideDown;
+    return UIInterfaceOrientationMaskLandscape | UIInterfaceOrientationMaskPortrait;
 }
 
 - (void)viewWillTransitionToSize:(CGSize)size
@@ -356,19 +335,10 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
 @property (nonatomic, strong) UILabel *statusBanner;
 @property (nonatomic, strong) UIView *leftCol;
 @property (nonatomic, strong) UIView *rightCol;
-@property (nonatomic, strong) UILabel *infoTextLabel;
-@property (nonatomic, strong) UIView *gameControlsContainer;
-@property (nonatomic, strong) UIButton *btnEsp;
-@property (nonatomic, strong) UIButton *btnAim;
-@property (nonatomic, strong) UIButton *btnSpread;
-@property (nonatomic, strong) UIButton *btnFov;
-@property (nonatomic, strong) UIButton *btnEnemyOnly;
-@property (nonatomic, strong) UIButton *btnSaveCfg;
-@property (nonatomic, strong) UIButton *btnResetCfg;
-@property (nonatomic, strong) UILabel *gameSummaryLabel;
+@property (nonatomic, strong) UILabel *rightText;
 @property (nonatomic, strong) UIButton *tabInfoBtn;
 @property (nonatomic, strong) UIButton *tabGameBtn;
-@property (nonatomic, assign) NSInteger currentTab; // 0 = Info/VM, 1 = Game
+@property (nonatomic, assign) NSInteger currentTab;
 + (instancetype)shared;
 - (void)setupIfNeeded;
 - (void)layoutForSize:(CGSize)size;
@@ -400,34 +370,36 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     return nil;
 }
 
-- (CGSize)currentBoundsSize {
+- (CGSize)currentGameBoundsSize {
     UIWindowScene *ws = [self activeWindowScene];
+    CGSize sz = CGSizeZero;
     if (ws && !CGRectIsEmpty(ws.coordinateSpace.bounds)) {
-        return ws.coordinateSpace.bounds.size;
+        sz = ws.coordinateSpace.bounds.size;
+    } else {
+        sz = [UIScreen mainScreen].bounds.size;
     }
-    return [UIScreen mainScreen].bounds.size;
-}
 
-- (UIButton *)makeToggleButtonWithTitle:(NSString *)title frame:(CGRect)frame action:(SEL)sel {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    btn.frame = frame;
-    [btn setTitle:title forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont boldSystemFontOfSize:10];
-    btn.layer.cornerRadius = 6;
-    btn.layer.borderWidth = 1.0;
-    btn.layer.borderColor = [UIColor colorWithRed:0.55 green:0.35 blue:0.85 alpha:0.9].CGColor;
-    [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
-    return btn;
+    BOOL sceneLandscape = NO;
+    if (ws) {
+        UIInterfaceOrientation ori = ws.interfaceOrientation;
+        sceneLandscape = (ori == UIInterfaceOrientationLandscapeLeft || ori == UIInterfaceOrientationLandscapeRight);
+    }
+    if (sceneLandscape && sz.width < sz.height) {
+        CGFloat tmp = sz.width;
+        sz.width = sz.height;
+        sz.height = tmp;
+    }
+    return sz;
 }
 
 - (void)setupIfNeeded {
     if (self.win) {
-        [self layoutForSize:[self currentBoundsSize]];
+        [self layoutForSize:[self currentGameBoundsSize]];
         [self refreshUI];
         return;
     }
 
-    CGSize sz = [self currentBoundsSize];
+    CGSize sz = [self currentGameBoundsSize];
     CGRect b = CGRectMake(0, 0, sz.width, sz.height);
     UIWindowScene *scene = [self activeWindowScene];
     if (scene) {
@@ -453,7 +425,7 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     self.win.rootViewController = vc;
 
     self.fabBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.fabBtn.frame = CGRectMake(20, 90, 44, 44);
+    self.fabBtn.frame = CGRectMake(24, 56, 44, 44);
     self.fabBtn.layer.cornerRadius = 22;
     self.fabBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.85];
     self.fabBtn.layer.borderWidth = 1.5;
@@ -465,8 +437,8 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     [self.fabBtn addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panFab:)]];
     [vc.view addSubview:self.fabBtn];
 
-    self.panelView = [[UIView alloc] initWithFrame:CGRectMake(74, 38, 480, 270)];
-    self.panelView.backgroundColor = [UIColor colorWithRed:0.09 green:0.09 blue:0.12 alpha:0.96];
+    self.panelView = [[UIView alloc] initWithFrame:CGRectMake(80, 36, 480, 260)];
+    self.panelView.backgroundColor = [UIColor colorWithRed:0.09 green:0.09 blue:0.12 alpha:0.95];
     self.panelView.layer.cornerRadius = 12;
     self.panelView.layer.borderWidth = 1.0;
     self.panelView.layer.borderColor = [UIColor darkGrayColor].CGColor;
@@ -486,7 +458,7 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     [self.panelView addSubview:self.leftCol];
 
     UILabel *leftLbl = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 120, 140)];
-    leftLbl.text = @"URBAN HEAT\n• Gate dyld\n• ViewModels\n• Config Save";
+    leftLbl.text = @"URBAN HEAT\n• Dobby + Fallback\n• ViewModels\n• Landscape UI";
     leftLbl.textColor = [UIColor whiteColor];
     leftLbl.font = [UIFont systemFontOfSize:11];
     leftLbl.numberOfLines = 0;
@@ -498,43 +470,15 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     self.rightCol.layer.cornerRadius = 8;
     [self.panelView addSubview:self.rightCol];
 
-    self.infoTextLabel = [[UILabel alloc] init];
-    self.infoTextLabel.textColor = [UIColor whiteColor];
-    self.infoTextLabel.font = [UIFont systemFontOfSize:11];
-    self.infoTextLabel.numberOfLines = 0;
-    [self.rightCol addSubview:self.infoTextLabel];
-
-    self.gameControlsContainer = [[UIView alloc] init];
-    self.gameControlsContainer.backgroundColor = [UIColor clearColor];
-    self.gameControlsContainer.hidden = YES;
-    [self.rightCol addSubview:self.gameControlsContainer];
-
-    self.btnEsp       = [self makeToggleButtonWithTitle:@"ESP" frame:CGRectZero action:@selector(toggleEsp)];
-    self.btnAim       = [self makeToggleButtonWithTitle:@"AIM ASSIST" frame:CGRectZero action:@selector(toggleAim)];
-    self.btnSpread    = [self makeToggleButtonWithTitle:@"NO SPREAD" frame:CGRectZero action:@selector(toggleSpread)];
-    self.btnFov       = [self makeToggleButtonWithTitle:@"CAM FOV" frame:CGRectZero action:@selector(toggleFov)];
-    self.btnEnemyOnly = [self makeToggleButtonWithTitle:@"ENEMY ONLY" frame:CGRectZero action:@selector(toggleEnemyOnly)];
-    self.btnSaveCfg   = [self makeToggleButtonWithTitle:@"LƯU CẤU HÌNH" frame:CGRectZero action:@selector(saveConfigTapped)];
-    self.btnResetCfg  = [self makeToggleButtonWithTitle:@"RESET CFG" frame:CGRectZero action:@selector(resetConfigTapped)];
-
-    [self.gameControlsContainer addSubview:self.btnEsp];
-    [self.gameControlsContainer addSubview:self.btnAim];
-    [self.gameControlsContainer addSubview:self.btnSpread];
-    [self.gameControlsContainer addSubview:self.btnFov];
-    [self.gameControlsContainer addSubview:self.btnEnemyOnly];
-    [self.gameControlsContainer addSubview:self.btnSaveCfg];
-    [self.gameControlsContainer addSubview:self.btnResetCfg];
-
-    self.gameSummaryLabel = [[UILabel alloc] init];
-    self.gameSummaryLabel.textColor = [UIColor colorWithRed:0.80 green:0.92 blue:1.0 alpha:1.0];
-    self.gameSummaryLabel.font = [UIFont systemFontOfSize:10];
-    self.gameSummaryLabel.numberOfLines = 0;
-    [self.gameControlsContainer addSubview:self.gameSummaryLabel];
+    self.rightText = [[UILabel alloc] init];
+    self.rightText.textColor = [UIColor whiteColor];
+    self.rightText.font = [UIFont systemFontOfSize:11];
+    self.rightText.numberOfLines = 0;
+    [self.rightCol addSubview:self.rightText];
 
     self.tabInfoBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.tabInfoBtn setTitle:@"INFO / VM" forState:UIControlStateNormal];
     self.tabInfoBtn.backgroundColor = [UIColor colorWithRed:0.24 green:0.20 blue:0.38 alpha:1.0];
-    [self.tabInfoBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     self.tabInfoBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
     self.tabInfoBtn.layer.cornerRadius = 7;
     [self.tabInfoBtn addTarget:self action:@selector(onTapInfo) forControlEvents:UIControlEventTouchUpInside];
@@ -557,7 +501,16 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
 - (void)layoutForSize:(CGSize)sz {
     if (!self.win || !self.panelView || !self.fabBtn) return;
     if (sz.width <= 0 || sz.height <= 0) {
-        sz = [self currentBoundsSize];
+        sz = [self currentGameBoundsSize];
+    }
+
+    UIWindowScene *ws = [self activeWindowScene];
+    if (ws && (ws.interfaceOrientation == UIInterfaceOrientationLandscapeLeft ||
+               ws.interfaceOrientation == UIInterfaceOrientationLandscapeRight) &&
+        sz.width < sz.height) {
+        CGFloat tmp = sz.width;
+        sz.width = sz.height;
+        sz.height = tmp;
     }
 
     CGRect b = CGRectMake(0, 0, sz.width, sz.height);
@@ -566,20 +519,20 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
         self.win.rootViewController.view.frame = b;
     }
 
-    CGFloat fx = MIN(MAX(12.0, self.fabBtn.frame.origin.x), MAX(12.0, sz.width - 56.0));
-    CGFloat fy = MIN(MAX(20.0, self.fabBtn.frame.origin.y), MAX(20.0, sz.height - 56.0));
+    CGFloat fx = MIN(MAX(16.0, self.fabBtn.frame.origin.x), MAX(16.0, sz.width - 60.0));
+    CGFloat fy = MIN(MAX(24.0, self.fabBtn.frame.origin.y), MAX(24.0, sz.height - 60.0));
     self.fabBtn.frame = CGRectMake(fx, fy, 44, 44);
 
-    CGFloat pad = 12.0;
+    CGFloat pad = 16.0;
     BOOL isLandscape = (sz.width > sz.height);
-    CGFloat pw = isLandscape ? MIN(520.0, MAX(280.0, sz.width - 84.0))
+    CGFloat pw = isLandscape ? MIN(520.0, MAX(300.0, sz.width - 104.0))
                              : MIN(360.0, MAX(250.0, sz.width - pad * 2.0));
-    CGFloat ph = isLandscape ? MIN(285.0, MAX(180.0, sz.height - 32.0))
-                             : MIN(310.0, MAX(190.0, sz.height - 140.0));
+    CGFloat ph = isLandscape ? MIN(270.0, MAX(180.0, sz.height - 36.0))
+                             : MIN(300.0, MAX(190.0, sz.height - 140.0));
 
-    CGFloat px = isLandscape ? MIN(MAX(72.0, CGRectGetMaxX(self.fabBtn.frame) + 10.0), MAX(pad, sz.width - pw - pad))
+    CGFloat px = isLandscape ? MIN(MAX(78.0, CGRectGetMaxX(self.fabBtn.frame) + 12.0), MAX(pad, sz.width - pw - pad))
                              : (sz.width - pw) * 0.5;
-    CGFloat py = isLandscape ? MIN(MAX(16.0, self.fabBtn.frame.origin.y - 12.0), MAX(16.0, sz.height - ph - 16.0))
+    CGFloat py = isLandscape ? MIN(MAX(18.0, self.fabBtn.frame.origin.y - 10.0), MAX(18.0, sz.height - ph - 18.0))
                              : MIN(MAX(110.0, CGRectGetMaxY(self.fabBtn.frame) + 10.0), MAX(16.0, sz.height - ph - 16.0));
 
     self.panelView.frame = CGRectMake(px, py, pw, ph);
@@ -588,27 +541,12 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     CGFloat topY = 40;
     CGFloat tabH = 36;
     CGFloat bodyH = ph - topY - tabH - 10;
-    CGFloat leftW = (pw - 28) * 0.30;
+    CGFloat leftW = (pw - 28) * 0.34;
     CGFloat rightW = (pw - 28) - leftW;
 
     self.leftCol.frame = CGRectMake(10, topY, leftW, bodyH);
     self.rightCol.frame = CGRectMake(18 + leftW, topY, rightW, bodyH);
-    self.infoTextLabel.frame = CGRectMake(10, 6, rightW - 20, bodyH - 12);
-
-    self.gameControlsContainer.frame = CGRectMake(8, 6, rightW - 16, bodyH - 12);
-    CGFloat cw = self.gameControlsContainer.bounds.size.width;
-    CGFloat colGap = 8.0;
-    CGFloat btnW = (cw - colGap) * 0.5;
-    CGFloat btnH = 26.0;
-
-    self.btnEsp.frame       = CGRectMake(0, 0, btnW, btnH);
-    self.btnAim.frame       = CGRectMake(btnW + colGap, 0, btnW, btnH);
-    self.btnSpread.frame    = CGRectMake(0, 32, btnW, btnH);
-    self.btnFov.frame       = CGRectMake(btnW + colGap, 32, btnW, btnH);
-    self.btnEnemyOnly.frame = CGRectMake(0, 64, cw, btnH);
-    self.btnSaveCfg.frame   = CGRectMake(0, 96, btnW, btnH);
-    self.btnResetCfg.frame  = CGRectMake(btnW + colGap, 96, btnW, btnH);
-    self.gameSummaryLabel.frame = CGRectMake(0, 128, cw, MAX(24.0, self.gameControlsContainer.bounds.size.height - 128));
+    self.rightText.frame = CGRectMake(10, 6, rightW - 20, bodyH - 12);
 
     CGFloat tabY = ph - tabH - 4;
     CGFloat halfW = (pw - 24) * 0.5;
@@ -616,28 +554,20 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     self.tabGameBtn.frame = CGRectMake(14 + halfW, tabY, halfW, tabH - 4);
 }
 
-- (void)styleToggle:(UIButton *)btn baseTitle:(NSString *)title active:(BOOL)on {
-    [btn setTitle:[NSString stringWithFormat:@"%@: %@", title, on ? @"ON" : @"OFF"] forState:UIControlStateNormal];
-    btn.backgroundColor = on ? [UIColor colorWithRed:0.15 green:0.42 blue:0.24 alpha:0.95]
-                             : [UIColor colorWithRed:0.20 green:0.20 blue:0.26 alpha:0.95];
-    [btn setTitleColor:(on ? [UIColor colorWithRed:0.70 green:1.0 blue:0.75 alpha:1.0] : [UIColor whiteColor])
-              forState:UIControlStateNormal];
-}
-
 - (void)togglePanel {
     self.panelView.hidden = !self.panelView.hidden;
     if (!self.panelView.hidden) {
-        [self layoutForSize:[self currentBoundsSize]];
+        [self layoutForSize:[self currentGameBoundsSize]];
         [self refreshUI];
     }
 }
 
 - (void)panFab:(UIPanGestureRecognizer *)pan {
     if (!self.win || !self.fabBtn) return;
-    CGSize sz = [self currentBoundsSize];
+    CGSize sz = [self currentGameBoundsSize];
     CGPoint d = [pan translationInView:self.win];
-    CGFloat nx = MIN(MAX(12.0, self.fabBtn.frame.origin.x + d.x), MAX(12.0, sz.width - 56.0));
-    CGFloat ny = MIN(MAX(20.0, self.fabBtn.frame.origin.y + d.y), MAX(20.0, sz.height - 56.0));
+    CGFloat nx = MIN(MAX(16.0, self.fabBtn.frame.origin.x + d.x), MAX(16.0, sz.width - 60.0));
+    CGFloat ny = MIN(MAX(24.0, self.fabBtn.frame.origin.y + d.y), MAX(24.0, sz.height - 60.0));
     self.fabBtn.frame = CGRectMake(nx, ny, 44, 44);
     [pan setTranslation:CGPointZero inView:self.win];
     if (!self.panelView.hidden) {
@@ -660,53 +590,10 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     [self refreshUI];
 }
 
-- (void)toggleEsp {
-    if (!g_unityHookReady) return;
-    g_modCfg.espEnabled = !g_modCfg.espEnabled;
-    [self refreshUI];
-}
-
-- (void)toggleAim {
-    if (!g_unityHookReady) return;
-    g_modCfg.aimAssistEnabled = !g_modCfg.aimAssistEnabled;
-    [self refreshUI];
-}
-
-- (void)toggleSpread {
-    if (!g_unityHookReady) return;
-    g_modCfg.spreadFixEnabled = !g_modCfg.spreadFixEnabled;
-    [self refreshUI];
-}
-
-- (void)toggleFov {
-    if (!g_unityHookReady) return;
-    g_modCfg.fovModEnabled = !g_modCfg.fovModEnabled;
-    [self refreshUI];
-}
-
-- (void)toggleEnemyOnly {
-    if (!g_unityHookReady) return;
-    g_modCfg.enemyOnly = !g_modCfg.enemyOnly;
-    [self refreshUI];
-}
-
-- (void)saveConfigTapped {
-    if (!g_unityHookReady) return;
-    IpkSaveModConfig();
-    self.statusBanner.text = @"Đã lưu cấu hình vào NSUserDefaults";
-}
-
-- (void)resetConfigTapped {
-    if (!g_unityHookReady) return;
-    IpkResetModConfig();
-    [self refreshUI];
-    self.statusBanner.text = @"Đã đặt lại cấu hình mặc định";
-}
-
 - (void)refreshUI {
     BOOL ready = g_unityHookReady;
 
-    // Ẩn tab GAME khi UnityFramework chưa hook xong
+    // Ẩn tab GAME khi UnityFramework chưa hook xong hoặc hook lỗi
     self.tabGameBtn.hidden = !ready;
     self.tabGameBtn.enabled = ready;
     self.tabGameBtn.alpha = ready ? 1.0 : 0.0;
@@ -718,7 +605,8 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     if (ready) {
         self.statusBanner.backgroundColor = [UIColor colorWithRed:0.12 green:0.32 blue:0.18 alpha:0.95];
         self.statusBanner.textColor = [UIColor colorWithRed:0.65 green:1.0 blue:0.72 alpha:1.0];
-        self.statusBanner.text = [NSString stringWithFormat:@"UnityFramework OK (0x%llx) • Tab GAME đã mở", (uint64_t)g_unityBase];
+        self.statusBanner.text = [NSString stringWithFormat:@"%@ OK (0x%llx) • Tab GAME mở",
+                                  g_activeHookEngine, (uint64_t)g_unityBase];
     } else {
         self.statusBanner.backgroundColor = [UIColor colorWithRed:0.42 green:0.14 blue:0.14 alpha:0.95];
         self.statusBanner.textColor = [UIColor colorWithRed:1.0 green:0.75 blue:0.75 alpha:1.0];
@@ -729,10 +617,7 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
     uintptr_t clientVM = 0;
     NSUInteger vmCount = IpkReadViewModels(g_livePlayerCollection, snaps, 8, &clientVM);
 
-    if (self.currentTab == 0 || !ready) {
-        self.infoTextLabel.hidden = NO;
-        self.gameControlsContainer.hidden = YES;
-
+    if (self.currentTab == 0) {
         NSMutableString *vmLines = [NSMutableString string];
         for (NSUInteger i = 0; i < MIN(vmCount, (NSUInteger)3); i++) {
             [vmLines appendFormat:@"VM[%lu]: 0x%llx HP:%.0f %s\n",
@@ -745,89 +630,70 @@ static NSUInteger IpkReadViewModels(uintptr_t playerColPtr,
             [vmLines appendString:@"Chưa có danh sách _viewModels (+0x48)\n"];
         }
 
-        self.infoTextLabel.text = [NSString stringWithFormat:
-            @"Hook: %@ | MSHook: %@\n"
+        self.rightText.text = [NSString stringWithFormat:
+            @"Hook: %@ (%@ | code:%d)\n"
+            @"Dobby:%@ | FB:%@\n"
             @"Base: 0x%llx | Upd: %llu\n"
-            @"Col: 0x%llx | ClientVM: 0x%llx\n"
-            @"VMs đọc được: %lu\n%@",
+            @"Col: 0x%llx | VMs: %lu\n%@",
             ready ? @"READY" : @"WAITING",
-            g_mshookAvailable ? @"OK" : @"MISSING",
+            g_activeHookEngine,
+            g_lastDobbyCode,
+            g_dobbyAvailable ? @"OK" : @"NO",
+            g_fallbackHookAvailable ? @"OK" : @"NO",
             (uint64_t)g_unityBase,
             g_updHits,
             (uint64_t)g_livePlayerCollection,
-            (uint64_t)clientVM,
             (unsigned long)vmCount,
             vmLines];
     } else {
-        self.infoTextLabel.hidden = YES;
-        self.gameControlsContainer.hidden = NO;
-
-        [self styleToggle:self.btnEsp baseTitle:@"ESP" active:g_modCfg.espEnabled];
-        [self styleToggle:self.btnAim baseTitle:@"AIM ASSIST" active:g_modCfg.aimAssistEnabled];
-        [self styleToggle:self.btnSpread baseTitle:@"NO SPREAD" active:g_modCfg.spreadFixEnabled];
-        [self styleToggle:self.btnFov baseTitle:@"CAM FOV" active:g_modCfg.fovModEnabled];
-        [self styleToggle:self.btnEnemyOnly baseTitle:@"ENEMY ONLY" active:g_modCfg.enemyOnly];
-
-        self.gameSummaryLabel.text = [NSString stringWithFormat:
-            @"Col: 0x%llx | VM: %lu | FOV: %.0f",
+        self.rightText.text = [NSString stringWithFormat:
+            @"TAB GAME SẴN SÀNG (%@)\n"
+            @"UnityBase: 0x%llx\n"
+            @"PlayerCollection: 0x%llx\n"
+            @"ClientViewModel: 0x%llx\n"
+            @"Số ViewModel đọc được: %lu",
+            g_activeHookEngine,
+            (uint64_t)g_unityBase,
             (uint64_t)g_livePlayerCollection,
-            (unsigned long)vmCount,
-            g_modCfg.customFov];
+            (uint64_t)clientVM,
+            (unsigned long)vmCount];
     }
 }
 
 @end
 
 // ============================================================================
-// 5. ĐỢI UNITYFRAMEWORK NẠP XONG RỒI MỚI HOOK
+// 4. ĐỢI UNITYFRAMEWORK NẠP XONG RỒI MỚI HOOK
 // ============================================================================
 static void InstallUnityHooksOnce(uintptr_t baseAddr) {
     static dispatch_once_t hookOnce;
     dispatch_once(&hookOnce, ^{
         g_unityBase = baseAddr;
-        g_mshookAvailable = (IpkResolveMSHookFunction() != NULL) ? YES : NO;
+        IpkProbeHookBackends();
 
-        if (!g_mshookAvailable) {
-            g_unityHookReady = NO;
-            g_hookStatusMsg = @"Thiếu MSHookFunction khi nạp/ký ESign (Tab GAME tạm ẩn)";
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [[UrbanModController shared] refreshUI];
-            });
-            return;
-        }
-
-        uintptr_t updAddr = baseAddr + kRvaCharacterViewModelUpdate;
-        if (!IpkIsAddrReadable(updAddr, 16)) {
+        uintptr_t targetAddr = baseAddr + kRvaCharacterViewModelUpdate;
+        if (!IpkIsAddrReadable(targetAddr, 16)) {
             g_unityHookReady = NO;
             g_hookStatusMsg = @"UnityFramework đã nạp nhưng vùng hook chưa đọc được (Tab GAME ẩn)";
             dispatch_async(dispatch_get_main_queue(), ^{
+                [[UrbanModController shared] layoutForSize:[[UrbanModController shared] currentGameBoundsSize]];
                 [[UrbanModController shared] refreshUI];
             });
             return;
         }
 
-        BOOL hookedMain = IpkSafeHookFunction((void *)updAddr,
+        BOOL hooked = IpkSafeHookWithFallback((void *)targetAddr,
                                               (void *)hook_CharacterViewModel_Update,
                                               (void **)&orig_CharacterViewModel_Update);
-
-        uintptr_t spreadAddr = baseAddr + kRvaSpreadInterpolate;
-        if (IpkIsAddrReadable(spreadAddr, 16)) {
-            IpkSafeHookFunction((void *)spreadAddr,
-                                (void *)hook_Spread_Interpolate,
-                                (void **)&orig_Spread_Interpolate);
+        g_unityHookReady = hooked ? YES : NO;
+        if (hooked) {
+            g_hookStatusMsg = [NSString stringWithFormat:@"Hook thành công qua %@", g_activeHookEngine];
+        } else {
+            g_hookStatusMsg = [NSString stringWithFormat:@"Dobby lỗi (%d) & thiếu hook dự phòng", g_lastDobbyCode];
         }
-
-        uintptr_t fovAddr = baseAddr + kRvaCameraSetFov;
-        if (IpkIsAddrReadable(fovAddr, 16)) {
-            IpkSafeHookFunction((void *)fovAddr,
-                                (void *)hook_Camera_set_fieldOfView,
-                                (void **)&orig_Camera_set_fieldOfView);
-        }
-
-        g_unityHookReady = hookedMain ? YES : NO;
-        g_hookStatusMsg = hookedMain ? @"UnityFramework đã hook xong" : @"Hook thất bại (Tab GAME tạm ẩn)";
 
         dispatch_async(dispatch_get_main_queue(), ^{
+            [[UrbanModController shared] layoutForSize:[[UrbanModController shared] currentGameBoundsSize]];
             [[UrbanModController shared] refreshUI];
         });
     });
@@ -850,8 +716,7 @@ static void OnImageAdded(const struct mach_header *mh, intptr_t slide) {
 
 %ctor {
     @autoreleasepool {
-        IpkLoadModConfig();
-        g_mshookAvailable = (IpkResolveMSHookFunction() != NULL) ? YES : NO;
+        IpkProbeHookBackends();
         _dyld_register_func_for_add_image(OnImageAdded);
 
         dispatch_async(dispatch_get_main_queue(), ^{
