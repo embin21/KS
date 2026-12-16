@@ -6,8 +6,9 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = KS
 
 KS_FILES = Tweak.xm
-KS_CFLAGS = -fobjc-arc -O2
-KS_LDFLAGS += -Wl,-undefined,dynamic_lookup
-KS_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore Security
+KS_CFLAGS = -fobjc-arc -O2 -I./include -Wno-unused-function -Wno-unused-variable -Wno-deprecated-declarations
+KS_CCFLAGS = -fobjc-arc -O2 -I./include -Wno-unused-function -Wno-unused-variable -Wno-deprecated-declarations
+KS_FRAMEWORKS = Foundation UIKit CoreGraphics QuartzCore
+KS_LDFLAGS = -L./libs -ldobby -lc++ -Wl,-undefined,dynamic_lookup
 
 include $(THEOS_MAKE_PATH)/tweak.mk
