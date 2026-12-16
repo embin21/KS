@@ -85,30 +85,7 @@ static BOOL IpkSafeHookWithFallback(void *symbol, void *replace, void **result) 
         return YES;
     }
 
-    IpkMSHookFn msFn = IpkResolveFallbackMSHook();
-    if (msFn) {
-        msFn(symbol, replace, result);
-        g_activeHookEngine = @"MSHook(Fallback)";
-        return YES;
-    }
-
-    g_activeHookEngine = @"FAILED";
-    return NO;
-}
-
     IpkProbeHookBackends();
-    IpkDobbyHookFn dobbyFn = IpkResolveDobbyHook();
-    if (dobbyFn) {
-        int ret = dobbyFn(symbol, replace, result);
-        g_lastDobbyCode = ret;
-        if (ret == 0) {
-            g_activeHookEngine = @"DobbyHook";
-            return YES;
-        }
-    } else {
-        g_lastDobbyCode = -1;
-    }
-
     IpkMSHookFn msFn = IpkResolveFallbackMSHook();
     if (msFn) {
         msFn(symbol, replace, result);
@@ -119,7 +96,6 @@ static BOOL IpkSafeHookWithFallback(void *symbol, void *replace, void **result) 
     g_activeHookEngine = @"FAILED";
     return NO;
 }
-
 // ============================================================================
 // 2. KIỂM TRA CON TRỎ / VÙNG NHỚ & ĐỌC _viewModels (+0x48)
 // ============================================================================
