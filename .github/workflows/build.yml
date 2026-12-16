@@ -82,6 +82,26 @@ jobs:
           cp "$LIB_PATH" "$GITHUB_WORKSPACE/libs/libdobby.a"
           ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
 
+      - name: Patch dobby.h for Clang Modules
+        run: |
+          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+
+          hdr = Path("include/dobby.h")
+          if hdr.exists():
+              txt = hdr.read_text(encoding="utf-8")
+              txt = txt.replace("#include <stdint.h>\n", "")
+              txt = txt.replace("#include <sys/types.h>\n", "")
+              prefix = "#import <stdint.h>\n#import <sys/types.h>\n\n"
+              if not txt.startswith("#import <stdint.h>"):
+                  txt = prefix + txt
+              hdr.write_text(txt, encoding="utf-8")
+              print("Patched include/dobby.h successfully")
+          else:
+              print("Warning: include/dobby.h not found")
+          PY
+
       - name: Build KS Dylib & Package
         env:
           THEOS_DEVICE_IP: 127.0.0.1
