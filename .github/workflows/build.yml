@@ -17,7 +17,7 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y make git curl wget unzip xz-utils cmake ninja-build clang lld libssl-dev libxml2-dev libbz2-dev liblzma-dev fakeroot dpkg
+          sudo apt-get install -y make git curl wget unzip xz-utils cmake ninja-build libssl-dev libxml2-dev libbz2-dev liblzma-dev fakeroot dpkg
 
       - name: Setup Theos (Official Script)
         run: |
@@ -37,37 +37,21 @@ jobs:
           set -e
           export THEOS="$GITHUB_WORKSPACE/theos"
 
-          TC_CLANG=$(find "$THEOS/toolchain" -type f \( -name "*clang*" -o -name "clang" \) ! -name "*.h" 2>/dev/null | grep -E "bin/.*clang$" | head -n 1 || true)
-          TC_CLANGXX=$(find "$THEOS/toolchain" -type f \( -name "*clang++*" -o -name "clang++" \) ! -name "*.h" 2>/dev/null | grep -E "bin/.*clang\+\+$" | head -n 1 || true)
+          CLANG_TC=$(find "$THEOS/toolchain" -type f -name "clang" 2>/dev/null | head -n 1 || true)
+          CLANGXX_TC=$(find "$THEOS/toolchain" -type f -name "clang++" 2>/dev/null | head -n 1 || true)
+          LD_MACH=$(find "$THEOS/toolchain" -type f \( -name "*ld*" -o -name "ld64*" \) 2>/dev/null | head -n 1 || true)
 
-          if [ -z "$TC_CLANG" ] || [ -z "$TC_CLANGXX" ]; then
-            mkdir -p "$THEOS/toolchain/linux/iphone/bin" /tmp/tc
-            curl -fsSL "https://github.com/sbingner/llvm-project/releases/latest/download/linux-x86_64.tar.xz" -o /tmp/tc/llvm.tar.xz 2>/dev/null || true
-            if [ -s /tmp/tc/llvm.tar.xz ]; then
-              tar -xf /tmp/tc/llvm.tar.xz -C /tmp/tc
-              FOUND_BIN_DIR=$(find /tmp/tc -type f -name "clang++" | head -n 1 | xargs -r dirname || true)
-              if [ -n "$FOUND_BIN_DIR" ]; then
-                cp -R "$FOUND_BIN_DIR"/* "$THEOS/toolchain/linux/iphone/bin/"
-              fi
-            fi
-            TC_CLANG=$(find "$THEOS/toolchain" -type f -name "clang" 2>/dev/null | head -n 1 || true)
-            TC_CLANGXX=$(find "$THEOS/toolchain" -type f -name "clang++" 2>/dev/null | head -n 1 || true)
-          fi
+          echo "CLANG_TC=$CLANG_TC"
+          echo "CLANGXX_TC=$CLANGXX_TC"
+          echo "LD_MACH=$LD_MACH"
 
-          if [ -z "$TC_CLANG" ]; then
-            TC_CLANG=$(command -v clang || true)
+          if [ -z "$CLANG_TC" ] || [ -z "$CLANGXX_TC" ] || [ -z "$LD_MACH" ]; then
+            echo "::error::Runner Ubuntu hiện tại thiếu iOS toolchain/linker Mach-O (ld64/darwin ld) trong $THEOS/toolchain. Nên dùng runner macos-latest hoặc cung cấp iOS toolchain có Darwin linker."
+            exit 1
           fi
-          if [ -z "$TC_CLANGXX" ]; then
-            TC_CLANGXX=$(command -v clang++ || true)
-          fi
-
-          test -n "$TC_CLANG"
-          test -n "$TC_CLANGXX"
 
           SDK_PATH=$(find "$THEOS/sdks" -maxdepth 2 -name "iPhoneOS*.sdk" | sort -V | tail -n 1)
           echo "SDK_PATH=$SDK_PATH"
-          echo "CLANG_BIN=$TC_CLANG"
-          echo "CLANGXX_BIN=$TC_CLANGXX"
 
           git clone --depth 1 https://github.com/jmpews/Dobby.git /tmp/Dobby
 
@@ -76,10 +60,10 @@ jobs:
             -DCMAKE_SYSTEM_NAME=Darwin \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
-            -DCMAKE_C_COMPILER="$TC_CLANG" \
-            -DCMAKE_CXX_COMPILER="$TC_CLANGXX" \
-            -DCMAKE_C_FLAGS="-target arm64-apple-ios15.0" \
-            -DCMAKE_CXX_FLAGS="-target arm64-apple-ios15.0" \
+            -DCMAKE_C_COMPILER="$CLANG_TC" \
+            -DCMAKE_CXX_COMPILER="$CLANGXX_TC" \
+            -DCMAKE_C_FLAGS="-target arm64-apple-ios15.0 -fuse-ld=$LD_MACH" \
+            -DCMAKE_CXX_FLAGS="-target arm64-apple-ios15.0 -fuse-ld=$LD_MACH" \
             -DDOBBY_GENERATE_SHARED=OFF \
             -DDOBBY_BUILD_EXAMPLE=OFF \
             -DDOBBY_BUILD_TEST=OFF
