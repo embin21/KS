@@ -11,49 +11,39 @@
 #import "dobby.h"
 
 // ============================================================================
-// 1. CÔNG TẮC AN TOÀN (BẬT DẦN TỪNG MỤC KHI TEST TRONG TRẬN)
+// 1. CÔNG TẮC HOOK & TÍNH NĂNG (ĐÃ BẬT UH_HOOK_PLAYERS_CTOR = 0x6AE7070)
 // ============================================================================
-#define UH_HOOK_CVM_UPDATE        0   // 0x6BA05A4 CharacterViewModel.Update
-#define UH_HOOK_PLAYERS_CTOR      0   // 0x6AE7070 PlayersView..ctor
-#define UH_HOOK_CAM_CTOR          0   // 0x7154398 RenderCameraView..ctor
-#define UH_ENABLE_ESP_DRAW        0   // Đổi sang 1 khi muốn bật khung vẽ ESP trên overlay
-
-#define UH_ENABLE_RAM_WRITES      0
+#define UH_HOOK_PLAYERS_CTOR       1   // 0x6AE7070 PlayersView..ctor (BẬT)
+#define UH_HOOK_CVM_UPDATE         0   // 0x6BA05A4 CharacterViewModel.Update (TẮT - bật sau nếu cần)
+#define UH_HOOK_CAM_CTOR           0   // 0x7154398 RenderCameraView..ctor (TẮT)
+#define UH_ENABLE_ESP_DRAW         0   // Đổi sang 1 khi muốn bật khung vẽ ESP trên overlay
 #define UH_ENABLE_COMPANION_LOADER 1
 
 // ============================================================================
 // 2. RVA & OFFSET TỪ DỮ LIỆU URBAN HEAT
 // ============================================================================
-#define UH_RVA_CVM_UPDATE         0x6BA05A4ULL
-#define UH_RVA_PLAYERS_CTOR       0x6AE7070ULL
-#define UH_RVA_CAM_CTOR           0x7154398ULL
+#define UH_RVA_CVM_UPDATE          0x6BA05A4ULL
+#define UH_RVA_PLAYERS_CTOR        0x6AE7070ULL
+#define UH_RVA_CAM_CTOR            0x7154398ULL
 
-#define UH_RVA_PC_GET_COUNT       0x6B9AE98ULL
-#define UH_RVA_PC_GET_CLIENT      0x6B9AEE4ULL
-#define UH_RVA_PC_FIND_VM         0x6B9B008ULL
-#define UH_RVA_RW_GET_INSTANCE    0x71C0D90ULL
-#define UH_RVA_CAM_W2S            0x8475248ULL
+#define UH_RVA_RW_GET_INSTANCE     0x71C0D90ULL
+#define UH_RVA_CAM_W2S             0x8475248ULL
 
-#define UH_OFF_PC_MAP             0x40ULL
-#define UH_OFF_PC_VIEW_MODELS     0x48ULL
-#define UH_OFF_PC_INPUT_MODEL     0x58ULL
-#define UH_OFF_PC_CLIENT_VM       0x68ULL
+#define UH_OFF_PC_VIEW_MODELS      0x48ULL
+#define UH_OFF_PC_CLIENT_VM        0x68ULL
 
-#define UH_OFF_CVM_IS_CLIENT      0xC8ULL
-#define UH_OFF_CVM_IS_ALLY        0xC9ULL
-#define UH_OFF_CVM_HEALTH_COMP    0x154ULL
-#define UH_OFF_CVM_EYE_POS        0x1ECULL
-#define UH_OFF_CVM_CENTER_POS     0x1F8ULL
+#define UH_OFF_CVM_IS_CLIENT       0xC8ULL
+#define UH_OFF_CVM_IS_ALLY         0xC9ULL
+#define UH_OFF_CVM_HEALTH_COMP     0x154ULL
+#define UH_OFF_CVM_EYE_POS         0x1ECULL
+#define UH_OFF_CVM_CENTER_POS      0x1F8ULL
 
-#define UH_OFF_HEALTH_CURRENT     0x0ULL
-#define UH_OFF_HEALTH_MAX         0x4ULL
+#define UH_OFF_HEALTH_CURRENT      0x0ULL
+#define UH_OFF_HEALTH_MAX          0x4ULL
 
-#define UH_OFF_RW_ENTITIES        0x20ULL
-#define UH_OFF_RW_CAM_POS         0x30ULL
-
-#define UH_OFF_LIST_ITEMS         0x10ULL
-#define UH_OFF_LIST_SIZE          0x18ULL
-#define UH_OFF_ARRAY_FIRST_ELEM   0x20ULL
+#define UH_OFF_LIST_ITEMS          0x10ULL
+#define UH_OFF_LIST_SIZE           0x18ULL
+#define UH_OFF_ARRAY_FIRST_ELEM    0x20ULL
 
 // ============================================================================
 // 3. KIỂU DỮ LIỆU & TRẠNG THÁI RUNTIME
@@ -93,7 +83,7 @@ static volatile uintptr_t g_liveClientVM = 0;
 static BOOL g_loaderRan = NO;
 static NSString *g_loaderStatus = @"Loader: Chờ";
 static NSString *g_probeReport = @"Chưa dò RVA chuẩn";
-static NSString *g_lastDiagSummary = @"Chưa đọc snapshot";
+static NSString *g_lastDiagSummary = @"Chưa bắt được PlayerCollectionModel sống";
 
 static BOOL UHPtrAligned(const void *p, size_t align) {
     if (!p || align == 0) return NO;
@@ -134,7 +124,7 @@ static BOOL UHReadSafe(uintptr_t addr, void *outBuf, size_t len) {
 }
 
 // ============================================================================
-// 4. DÒ RVA CHUẨN TRONG VÙNG __TEXT THỰC THI CỦA UNITYFRAMEWORK
+// 4. DÒ RVA CHUẨN TRONG VÙNG __TEXT THỰC THI
 // ============================================================================
 static void UHDetectTextBounds(uintptr_t baseAddr) {
     g_textStart = 0;
@@ -216,8 +206,9 @@ static void UHProbeCandidateRVAs(void) {
     g_probeReport = [NSString stringWithFormat:@"__TEXT ~%lluMB | %@",
                      spanMB, [parts componentsJoinedByString:@" "]];
 }
+
 // ============================================================================
-// 5. ĐỌC SNAPSHOT THỰC THỂ & CHIẾU TỌA ĐỘ 3D -> 2D
+// 5. ĐỌC SNAPSHOT THỰC THỂ & CẬP NHẬT TRẠNG THÁI CHẨN ĐOÁN
 // ============================================================================
 static NSUInteger UHSnapshotViewModels(uintptr_t pcPtr, UHCharInfo *outArr, NSUInteger maxCount) {
     if (!outArr || maxCount == 0 || !UHPtrAligned((const void *)pcPtr, sizeof(void *))) return 0;
@@ -288,7 +279,9 @@ static void UHRefreshEntityDiagnostics(void) {
     UHProbeCandidateRVAs();
     uintptr_t pc = g_livePlayerCol;
     if (!UHPtrAligned((const void *)pc, sizeof(void *))) {
-        g_lastDiagSummary = @"Chưa bắt được PlayerCollectionModel sống";
+        g_lastDiagSummary = [NSString stringWithFormat:
+                             @"Chưa bắt được PlayerCollectionModel sống (PlyHits:%llu)",
+                             (unsigned long long)g_playerCtorHits];
         return;
     }
 
@@ -296,10 +289,10 @@ static void UHRefreshEntityDiagnostics(void) {
     memset(list, 0, sizeof(list));
     NSUInteger n = UHSnapshotViewModels(pc, list, 8);
     g_lastDiagSummary = [NSString stringWithFormat:
-                         @"PC: 0x%llx | CVM: %lu | CliVM: 0x%llx",
+                         @"PC: 0x%llx | PlyHits:%llu | CVM:%lu",
                          (unsigned long long)pc,
-                         (unsigned long)n,
-                         (unsigned long long)g_liveClientVM];
+                         (unsigned long long)g_playerCtorHits,
+                         (unsigned long)n];
 }
 
 // ============================================================================
@@ -384,7 +377,7 @@ static void UHRunTweakLoader(void) {
 }
 
 // ============================================================================
-// 7. HOOK CÓ KIỂM SOÁT
+// 7. HOOK CÓ KIỂM SOÁT (0x6AE7070 PLAYERS_CTOR ĐƯỢC BẬT)
 // ============================================================================
 static void (*orig_CVM_Update)(void *self, void *gameState, uint64_t entity, void *rawInputRef, void *playerCol) = NULL;
 static void hooked_CVM_Update(void *self, void *gameState, uint64_t entity, void *rawInputRef, void *playerCol) {
@@ -398,11 +391,16 @@ static void hooked_CVM_Update(void *self, void *gameState, uint64_t entity, void
 static void (*orig_Players_Ctor)(void *a0, void *a1, void *a2, void *a3, void *a4) = NULL;
 static void hooked_Players_Ctor(void *a0, void *a1, void *a2, void *a3, void *a4) {
     g_playerCtorHits++;
-    void *cands[] = { a1, a2, a3, a4 };
-    for (int i = 0; i < 4; i++) {
+    void *cands[] = { a1, a2, a3, a4, a0 };
+    for (int i = 0; i < 5; i++) {
         if (UHPtrAligned(cands[i], sizeof(void *))) {
-            g_livePlayerCol = (uintptr_t)cands[i];
-            break;
+            uintptr_t candAddr = (uintptr_t)cands[i];
+            uintptr_t listPtr = 0;
+            if (UHReadSafe(candAddr + UH_OFF_PC_VIEW_MODELS, &listPtr, sizeof(listPtr)) &&
+                UHPtrAligned((const void *)listPtr, sizeof(void *))) {
+                g_livePlayerCol = candAddr;
+                break;
+            }
         }
     }
     if (orig_Players_Ctor) orig_Players_Ctor(a0, a1, a2, a3, a4);
@@ -439,9 +437,10 @@ static void UHInstallConfiguredHooks(uintptr_t base, const char *path) {
         if (nm.length > 0) g_unityImageName = nm;
     }
 
-    UHInstallHookIfValid(UH_HOOK_CVM_UPDATE, UH_RVA_CVM_UPDATE, (void *)&hooked_CVM_Update, (void **)&orig_CVM_Update);
     UHInstallHookIfValid(UH_HOOK_PLAYERS_CTOR, UH_RVA_PLAYERS_CTOR, (void *)&hooked_Players_Ctor, (void **)&orig_Players_Ctor);
+    UHInstallHookIfValid(UH_HOOK_CVM_UPDATE, UH_RVA_CVM_UPDATE, (void *)&hooked_CVM_Update, (void **)&orig_CVM_Update);
     UHInstallHookIfValid(UH_HOOK_CAM_CTOR, UH_RVA_CAM_CTOR, (void *)&hooked_Cam_Ctor, (void **)&orig_Cam_Ctor);
+    UHRefreshEntityDiagnostics();
 }
 
 static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
@@ -460,7 +459,7 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
 }
 
 // ============================================================================
-// 8. GIAO DIỆN NỔI XUYÊN CHẠM & KHUNG VẼ ESP
+// 8. GIAO DIỆN NỔI XUYÊN CHẠM (LAYOUT 2 CỘT + TAB DƯỚI + THÔNG BÁO CHẨN ĐOÁN)
 // ============================================================================
 @interface UHPassThroughWindow : UIWindow @end
 @implementation UHPassThroughWindow
@@ -482,14 +481,17 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
 @property (nonatomic, strong) UIView *espCanvas;
 @property (nonatomic, strong) UIButton *toggleBtn;
 @property (nonatomic, strong) UIView *panel;
-@property (nonatomic, strong) UITextView *infoView;
+@property (nonatomic, strong) UIView *leftCol;
+@property (nonatomic, strong) UIView *rightCol;
+@property (nonatomic, strong) UIView *bottomBar;
+@property (nonatomic, strong) UITextView *diagBox;
 @property (nonatomic, strong) NSTimer *espTimer;
-@property (nonatomic, assign) BOOL espEnabled;
+@property (nonatomic, assign) NSInteger activeTab;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *switches;
 + (instancetype)shared;
 - (void)installIfNeeded;
 - (void)togglePanel;
-- (void)toggleESP;
-- (void)refreshInfo;
+- (void)refreshDiagnostics;
 - (void)redrawESP;
 - (void)handlePan:(UIPanGestureRecognizer *)pan;
 @end
@@ -501,6 +503,15 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         inst = [[UHMenuController alloc] init];
+        inst.activeTab = 0;
+        inst.switches = [@{
+            @"esp_box": @NO,
+            @"esp_line": @NO,
+            @"esp_hp": @YES,
+            @"esp_dist": @YES,
+            @"aim_assist": @NO,
+            @"no_spread": @NO
+        } mutableCopy];
     });
     return inst;
 }
@@ -524,11 +535,67 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
     return nil;
 }
 
+- (UIView *)makeCardRow:(NSString *)title subtitle:(NSString *)sub frame:(CGRect)frame {
+    UIView *card = [[UIView alloc] initWithFrame:frame];
+    card.backgroundColor = [UIColor colorWithRed:0.12 green:0.10 blue:0.19 alpha:0.90];
+    card.layer.cornerRadius = 8.0;
+    card.layer.borderWidth = 0.8;
+    card.layer.borderColor = [[UIColor colorWithRed:0.55 green:0.32 blue:0.88 alpha:0.45] CGColor];
+
+    UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 4, frame.size.width - 20, 16)];
+    tLbl.text = title;
+    tLbl.textColor = [UIColor whiteColor];
+    tLbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+    [card addSubview:tLbl];
+
+    UILabel *sLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 20, frame.size.width - 20, 14)];
+    sLbl.text = sub;
+    sLbl.textColor = [UIColor colorWithRed:0.75 green:0.70 blue:0.88 alpha:1.0];
+    sLbl.font = [UIFont systemFontOfSize:10];
+    [card addSubview:sLbl];
+    return card;
+}
+
+- (UIView *)makeToggleRow:(NSString *)title key:(NSString *)key yPos:(CGFloat)y width:(CGFloat)w {
+    UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, 32)];
+    BOOL isOn = [self.switches[key] boolValue];
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(2, 4, w - 58, 24)];
+    lbl.text = title;
+    lbl.textColor = [UIColor colorWithRed:0.92 green:0.90 blue:0.98 alpha:1.0];
+    lbl.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    [row addSubview:lbl];
+
+    UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+    sw.transform = CGAffineTransformMakeScale(0.75, 0.75);
+    sw.frame = CGRectMake(w - 46, 2, 44, 26);
+    sw.on = isOn;
+    sw.onTintColor = [UIColor colorWithRed:0.62 green:0.30 blue:0.96 alpha:1.0];
+    sw.accessibilityIdentifier = key;
+    [sw addTarget:self action:@selector(onSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [row addSubview:sw];
+    return row;
+}
+
+- (void)onSwitchChanged:(UISwitch *)sender {
+    if (!sender.accessibilityIdentifier) return;
+    self.switches[sender.accessibilityIdentifier] = @(sender.isOn);
+    if ([sender.accessibilityIdentifier isEqualToString:@"esp_box"] ||
+        [sender.accessibilityIdentifier isEqualToString:@"esp_line"]) {
+        BOOL anyEsp = [self.switches[@"esp_box"] boolValue] || [self.switches[@"esp_line"] boolValue];
+        if (!anyEsp) {
+            for (UIView *v in self.espCanvas.subviews) [v removeFromSuperview];
+            if (self.espCanvas.layer.sublayers) {
+                for (CALayer *l in [self.espCanvas.layer.sublayers copy]) [l removeFromSuperlayer];
+            }
+        }
+    }
+}
+
 - (void)installIfNeeded {
     if (self.win) return;
     if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
 
-    self.espEnabled = (UH_ENABLE_ESP_DRAW != 0);
     CGRect bounds = [self landscapeBounds];
     UIWindowScene *scene = [self activeScene];
     self.win = scene ? [[UHPassThroughWindow alloc] initWithWindowScene:scene]
@@ -549,56 +616,87 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
     self.espCanvas.userInteractionEnabled = NO;
     [vc.view addSubview:self.espCanvas];
 
+    UIColor *purpleBorder = [UIColor colorWithRed:0.65 green:0.35 blue:0.98 alpha:0.95];
+    UIColor *darkPanelBg = [UIColor colorWithRed:0.06 green:0.05 blue:0.10 alpha:0.95];
+
     self.toggleBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.toggleBtn.frame = CGRectMake(20, 64, 46, 46);
-    self.toggleBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.85];
-    self.toggleBtn.layer.cornerRadius = 23.0;
-    self.toggleBtn.layer.borderWidth = 1.5;
-    self.toggleBtn.layer.borderColor = [[UIColor colorWithRed:0.25 green:0.90 blue:0.55 alpha:0.9] CGColor];
-    [self.toggleBtn setTitle:@"KS" forState:UIControlStateNormal];
-    [self.toggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.toggleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    self.toggleBtn.frame = CGRectMake(22, 62, 48, 48);
+    self.toggleBtn.backgroundColor = darkPanelBg;
+    self.toggleBtn.layer.cornerRadius = 24.0;
+    self.toggleBtn.layer.borderWidth = 1.8;
+    self.toggleBtn.layer.borderColor = purpleBorder.CGColor;
+    [self.toggleBtn setTitle:@"✦" forState:UIControlStateNormal];
+    [self.toggleBtn setTitleColor:[UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    self.toggleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:18];
     [self.toggleBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
     [self.toggleBtn addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
     [vc.view addSubview:self.toggleBtn];
 
-    self.panel = [[UIView alloc] initWithFrame:CGRectMake(76, 44, 370, 240)];
-    self.panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.90];
-    self.panel.layer.cornerRadius = 10.0;
-    self.panel.layer.borderWidth = 1.0;
-    self.panel.layer.borderColor = [[UIColor darkGrayColor] CGColor];
+    CGFloat pw = MIN(560.0, bounds.size.width - 96.0);
+    CGFloat ph = MIN(310.0, bounds.size.height - 44.0);
+    CGFloat px = (bounds.size.width - pw) * 0.5 + 18.0;
+    CGFloat py = (bounds.size.height - ph) * 0.5;
+
+    self.panel = [[UIView alloc] initWithFrame:CGRectMake(px, py, pw, ph)];
+    self.panel.backgroundColor = darkPanelBg;
+    self.panel.layer.cornerRadius = 14.0;
+    self.panel.layer.borderWidth = 1.4;
+    self.panel.layer.borderColor = purpleBorder.CGColor;
+    self.panel.clipsToBounds = YES;
     self.panel.hidden = YES;
     [vc.view addSubview:self.panel];
 
+    UILabel *topBarLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 8, pw - 90, 22)];
+    topBarLbl.text = @"| URBAN HEAT  ·  0x6AE7070  ·  VN";
+    topBarLbl.textColor = [UIColor colorWithRed:0.86 green:0.74 blue:1.0 alpha:1.0];
+    topBarLbl.font = [UIFont boldSystemFontOfSize:12];
+    [self.panel addSubview:topBarLbl];
+
     UIButton *probeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    probeBtn.frame = CGRectMake(12, 10, 125, 30);
-    [probeBtn setTitle:@"Dò RVA & CVM" forState:UIControlStateNormal];
-    [probeBtn addTarget:self action:@selector(onProbeTapped) forControlEvents:UIControlEventTouchUpInside];
+    probeBtn.frame = CGRectMake(pw - 114, 7, 74, 24);
+    [probeBtn setTitle:@"Dò RVA" forState:UIControlStateNormal];
+    [probeBtn setTitleColor:[UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    probeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    [probeBtn addTarget:self action:@selector(refreshDiagnostics) forControlEvents:UIControlEventTouchUpInside];
     [self.panel addSubview:probeBtn];
 
-    UIButton *espBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    espBtn.frame = CGRectMake(144, 10, 125, 30);
-    [espBtn setTitle:(self.espEnabled ? @"ESP: BẬT" : @"ESP: TẮT") forState:UIControlStateNormal];
-    espBtn.tag = 701;
-    [espBtn addTarget:self action:@selector(toggleESP) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:espBtn];
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.frame = CGRectMake(pw - 36, 7, 26, 24);
+    [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor lightGrayColor] forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+    [self.panel addSubview:closeBtn];
 
-    UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    hideBtn.frame = CGRectMake(288, 10, 70, 30);
-    [hideBtn setTitle:@"Ẩn" forState:UIControlStateNormal];
-    [hideBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:hideBtn];
+    CGFloat bodyTop = 34.0;
+    CGFloat barH = 38.0;
+    CGFloat colW = (pw - 42.0) * 0.5;
+    CGFloat colH = ph - bodyTop - barH - 8.0;
 
-    self.infoView = [[UITextView alloc] initWithFrame:CGRectMake(12, 46, 346, 182)];
-    self.infoView.editable = NO;
-    self.infoView.selectable = NO;
-    self.infoView.backgroundColor = [UIColor clearColor];
-    self.infoView.textColor = [UIColor colorWithRed:0.85 green:0.95 blue:0.88 alpha:1.0];
-    self.infoView.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-    [self.panel addSubview:self.infoView];
+    self.leftCol = [[UIView alloc] initWithFrame:CGRectMake(14, bodyTop, colW, colH)];
+    [self.panel addSubview:self.leftCol];
 
+    self.rightCol = [[UIView alloc] initWithFrame:CGRectMake(28 + colW, bodyTop, colW, colH)];
+    [self.panel addSubview:self.rightCol];
+
+    self.bottomBar = [[UIView alloc] initWithFrame:CGRectMake(12, ph - barH - 4, pw - 24, barH)];
+    self.bottomBar.backgroundColor = [UIColor colorWithRed:0.11 green:0.09 blue:0.17 alpha:0.95];
+    self.bottomBar.layer.cornerRadius = 10.0;
+    [self.panel addSubview:self.bottomBar];
+
+    NSArray<NSString *> *tabs = @[ @"ESP", @"Vật Phẩm", @"AIM", @"Mod Skin", @"Bộ Nhớ", @"Tuỳ Chỉnh" ];
+    CGFloat tabW = self.bottomBar.bounds.size.width / tabs.count;
+    for (NSUInteger i = 0; i < tabs.count; i++) {
+        UIButton *tBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        tBtn.frame = CGRectMake(i * tabW, 2, tabW, barH - 4);
+        [tBtn setTitle:tabs[i] forState:UIControlStateNormal];
+        tBtn.titleLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+        tBtn.tag = (NSInteger)i;
+        [tBtn addTarget:self action:@selector(onSelectTab:) forControlEvents:UIControlEventTouchUpInside];
+        [self.bottomBar addSubview:tBtn];
+    }
+
+    [self rebuildColumns];
     self.win.hidden = NO;
-    [self refreshInfo];
 
     if (!self.espTimer) {
         self.espTimer = [NSTimer scheduledTimerWithTimeInterval:0.03 repeats:YES block:^(NSTimer * _Nonnull t) {
@@ -608,29 +706,98 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
     }
 }
 
-- (void)toggleESP {
-    self.espEnabled = !self.espEnabled;
-    UIButton *btn = [self.panel viewWithTag:701];
-    if ([btn isKindOfClass:[UIButton class]]) {
-        [btn setTitle:(self.espEnabled ? @"ESP: BẬT" : @"ESP: TẮT") forState:UIControlStateNormal];
+- (void)onSelectTab:(UIButton *)sender {
+    self.activeTab = sender.tag;
+    [self rebuildColumns];
+}
+
+- (void)rebuildColumns {
+    for (UIView *v in [self.leftCol.subviews copy]) [v removeFromSuperview];
+    for (UIView *v in [self.rightCol.subviews copy]) [v removeFromSuperview];
+
+    UILabel *lHdr = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, self.leftCol.bounds.size.width, 18)];
+    lHdr.text = @"I. CÀI ĐẶT CHUNG & THÔNG BÁO";
+    lHdr.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
+    lHdr.font = [UIFont boldSystemFontOfSize:11];
+    [self.leftCol addSubview:lHdr];
+
+    UIView *modeCard = [self makeCardRow:@"Hook Nguồn: 0x6AE7070 (PlayersView)"
+                                subtitle:@"Trạng thái: Đang bật kiểm tra con trỏ"
+                                   frame:CGRectMake(0, 22, self.leftCol.bounds.size.width, 38)];
+    [self.leftCol addSubview:modeCard];
+
+    // Khung thông báo theo phong cách ảnh 2 ngay trong cột trái
+    self.diagBox = [[UITextView alloc] initWithFrame:CGRectMake(0, 66, self.leftCol.bounds.size.width, self.leftCol.bounds.size.height - 68)];
+    self.diagBox.editable = NO;
+    self.diagBox.selectable = NO;
+    self.diagBox.backgroundColor = [UIColor colorWithRed:0.03 green:0.03 blue:0.05 alpha:0.95];
+    self.diagBox.layer.cornerRadius = 8.0;
+    self.diagBox.layer.borderWidth = 0.8;
+    self.diagBox.layer.borderColor = [[UIColor darkGrayColor] CGColor];
+    self.diagBox.textColor = [UIColor colorWithRed:0.85 green:0.95 blue:0.88 alpha:1.0];
+    self.diagBox.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    [self.leftCol addSubview:self.diagBox];
+
+    UILabel *rHdr = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, self.rightCol.bounds.size.width, 18)];
+    rHdr.text = (self.activeTab == 2) ? @"II. AIM & ĐỘ TẢN ĐẠN" : @"II. HIỂN THỊ ESP ĐỊCH";
+    rHdr.textColor = [UIColor colorWithRed:0.78 green:0.55 blue:1.0 alpha:1.0];
+    rHdr.font = [UIFont boldSystemFontOfSize:11];
+    [self.rightCol addSubview:rHdr];
+
+    NSArray<NSArray<NSString *> *> *rows = (self.activeTab == 2)
+        ? @[
+            @[ @"Aim Assist", @"aim_assist" ],
+            @[ @"Giảm Tản Đạn", @"no_spread" ]
+          ]
+        : @[
+            @[ @"Kẻ Đường (Line)", @"esp_line" ],
+            @[ @"Thanh Máu (HP)", @"esp_hp" ],
+            @[ @"Khoảng Cách", @"esp_dist" ],
+            @[ @"Khung Hộp (Box)", @"esp_box" ]
+          ];
+
+    CGFloat ry = 22.0;
+    for (NSArray<NSString *> *item in rows) {
+        [self.rightCol addSubview:[self makeToggleRow:item[0] key:item[1] yPos:ry width:self.rightCol.bounds.size.width]];
+        ry += 35.0;
     }
-    if (!self.espEnabled) {
-        for (UIView *v in self.espCanvas.subviews) [v removeFromSuperview];
-        if (self.espCanvas.layer.sublayers) {
-            for (CALayer *l in [self.espCanvas.layer.sublayers copy]) [l removeFromSuperlayer];
-        }
-    }
+
+    [self updateDiagText];
+}
+
+- (void)updateDiagText {
+    if (!self.diagBox) return;
+    self.diagBox.text = [NSString stringWithFormat:
+                         @"Img: %@ @ 0x%llx | Hooks:%d\n%@\n%@\n%@",
+                         g_unityImageName,
+                         (unsigned long long)g_unityBase,
+                         g_activeHookCount,
+                         g_loaderStatus,
+                         g_probeReport,
+                         g_lastDiagSummary];
+}
+
+- (void)refreshDiagnostics {
+    UHRefreshEntityDiagnostics();
+    [self updateDiagText];
 }
 
 - (void)redrawESP {
     if (!self.espCanvas) return;
+
+    BOOL drawBox = [self.switches[@"esp_box"] boolValue];
+    BOOL drawLine = [self.switches[@"esp_line"] boolValue];
+    BOOL showHp = [self.switches[@"esp_hp"] boolValue];
 
     for (UIView *v in self.espCanvas.subviews) [v removeFromSuperview];
     if (self.espCanvas.layer.sublayers) {
         for (CALayer *l in [self.espCanvas.layer.sublayers copy]) [l removeFromSuperlayer];
     }
 
-    if (!self.espEnabled || !g_unityBase || !UHIsValidExecRVA(UH_RVA_CAM_W2S)) return;
+#if !UH_ENABLE_ESP_DRAW
+    return;
+#endif
+    if ((!drawBox && !drawLine) || !g_unityBase || !UHIsValidExecRVA(UH_RVA_CAM_W2S)) return;
 
     uintptr_t pc = g_livePlayerCol;
     if (!UHPtrAligned((const void *)pc, sizeof(void *))) return;
@@ -676,51 +843,40 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
         CGFloat topY = headY;
         if (cx < 0.0 || cx > w || topY < 0.0 || topY > h) continue;
 
-        UIView *box = [[UIView alloc] initWithFrame:CGRectMake(cx - boxW * 0.5, topY, boxW, boxH)];
-        box.layer.borderColor = [UIColor redColor].CGColor;
-        box.layer.borderWidth = 1.5;
-        [self.espCanvas addSubview:box];
+        if (drawBox) {
+            UIView *box = [[UIView alloc] initWithFrame:CGRectMake(cx - boxW * 0.5, topY, boxW, boxH)];
+            box.layer.borderColor = [UIColor redColor].CGColor;
+            box.layer.borderWidth = 1.5;
+            [self.espCanvas addSubview:box];
 
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(68.0, boxW + 26.0), 14)];
-        lbl.text = [NSString stringWithFormat:@"#%lu HP:%.0f", (unsigned long)i, chars[i].hp];
-        lbl.textColor = [UIColor yellowColor];
-        lbl.font = [UIFont systemFontOfSize:9 weight:UIFontWeightBold];
-        [box addSubview:lbl];
+            if (showHp) {
+                UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(68.0, boxW + 26.0), 14)];
+                lbl.text = [NSString stringWithFormat:@"#%lu HP:%.0f", (unsigned long)i, chars[i].hp];
+                lbl.textColor = [UIColor yellowColor];
+                lbl.font = [UIFont systemFontOfSize:9 weight:UIFontWeightBold];
+                [box addSubview:lbl];
+            }
+        }
 
-        CAShapeLayer *line = [CAShapeLayer layer];
-        UIBezierPath *path = [UIBezierPath bezierPath];
-        [path moveToPoint:CGPointMake(w * 0.5, 0.0)];
-        [path addLineToPoint:CGPointMake(cx, topY)];
-        line.path = path.CGPath;
-        line.strokeColor = [UIColor redColor].CGColor;
-        line.lineWidth = 1.0;
-        [self.espCanvas.layer addSublayer:line];
+        if (drawLine) {
+            CAShapeLayer *line = [CAShapeLayer layer];
+            UIBezierPath *path = [UIBezierPath bezierPath];
+            [path moveToPoint:CGPointMake(w * 0.5, 0.0)];
+            [path addLineToPoint:CGPointMake(cx, topY)];
+            line.path = path.CGPath;
+            line.strokeColor = [UIColor redColor].CGColor;
+            line.lineWidth = 1.0;
+            [self.espCanvas.layer addSublayer:line];
+        }
     }
-}
-
-- (void)onProbeTapped {
-    UHRefreshEntityDiagnostics();
-    [self refreshInfo];
 }
 
 - (void)togglePanel {
     if (!self.panel) return;
     self.panel.hidden = !self.panel.hidden;
     if (!self.panel.hidden) {
-        [self refreshInfo];
+        [self refreshDiagnostics];
     }
-}
-
-- (void)refreshInfo {
-    if (!self.infoView) return;
-    self.infoView.text = [NSString stringWithFormat:
-                          @"Img: %@ @ 0x%llx | Hooks:%d\n%@\n%@\n%@",
-                          g_unityImageName,
-                          (unsigned long long)g_unityBase,
-                          g_activeHookCount,
-                          g_loaderStatus,
-                          g_probeReport,
-                          g_lastDiagSummary];
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
