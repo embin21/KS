@@ -6,6 +6,7 @@
 #import <stdint.h>
 #import <stdbool.h>
 #import <string.h>
+#import "dobby.h"
 
 // ============================================================================
 // 1. LỚP HOOK ĐA TẦNG: DOBBY (QUA dlsym) TRƯỚC -> TỰ FALLBACK MSHookFunction
@@ -75,6 +76,25 @@ static BOOL IpkSafeHookWithFallback(void *symbol, void *replace, void **result) 
         g_lastDobbyCode = -10;
         return NO;
     }
+
+    g_dobbyAvailable = YES;
+    int ret = DobbyHook(symbol, replace, result);
+    g_lastDobbyCode = ret;
+    if (ret == 0) {
+        g_activeHookEngine = @"Dobby(Static)";
+        return YES;
+    }
+
+    IpkMSHookFn msFn = IpkResolveFallbackMSHook();
+    if (msFn) {
+        msFn(symbol, replace, result);
+        g_activeHookEngine = @"MSHook(Fallback)";
+        return YES;
+    }
+
+    g_activeHookEngine = @"FAILED";
+    return NO;
+}
 
     IpkProbeHookBackends();
     IpkDobbyHookFn dobbyFn = IpkResolveDobbyHook();
