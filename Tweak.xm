@@ -193,7 +193,7 @@ static void UHProbeCandidateRVAs(void) {
         UHDetectTextBounds(g_unityBase);
     }
 
-       struct {
+    struct {
         const char *tag;
         uint64_t rva;
     } items[] = {
@@ -210,19 +210,12 @@ static void UHProbeCandidateRVAs(void) {
         [parts addObject:[NSString stringWithFormat:@"%s:%@", items[i].tag, ok ? @"OK" : @"BAD"]];
     }
 
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    for (int i = 0; i < 5; i++) {
-        BOOL ok = UHIsValidExecRVA(items[i].rva);
-        [parts addObject:[NSString stringWithFormat:@"%@:%@", items[i].tag, ok ? @"OK" : @"BAD"]];
-    }
-
     unsigned long long spanMB = (g_textEnd > g_textStart)
         ? (unsigned long long)((g_textEnd - g_textStart) / (1024ULL * 1024ULL))
         : 0ULL;
     g_probeReport = [NSString stringWithFormat:@"__TEXT ~%lluMB | %@",
                      spanMB, [parts componentsJoinedByString:@" "]];
 }
-
 // ============================================================================
 // 5. ĐỌC SNAPSHOT THỰC THỂ & CHIẾU TỌA ĐỘ 3D -> 2D
 // ============================================================================
