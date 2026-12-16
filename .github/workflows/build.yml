@@ -18,19 +18,17 @@ jobs:
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build clang lld llvm git curl unzip zip fakeroot
+          sudo apt-get install -y build-essential cmake ninja-build clang lld llvm git curl unzip zip fakeroot python3
 
           export THEOS="$GITHUB_WORKSPACE/theos"
           export CI=1
           git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
 
-          # Tải iOS SDK (16.5) để cross-compile arm64-apple-ios trên Ubuntu
           mkdir -p "$THEOS/sdks"
-          curl -L -o /tmp/iPhoneOS16.5.sdk.tar.xz "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          curl -fL -o /tmp/iPhoneOS16.5.sdk.tar.xz "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
           tar -xf /tmp/iPhoneOS16.5.sdk.tar.xz -C "$THEOS/sdks/"
 
-          # Tải ldid bản Linux x86_64 để ký Mach-O
-          curl -L -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_linux_x86_64"
+          curl -fL -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_linux_x86_64"
           chmod +x /tmp/ldid
           sudo mv /tmp/ldid /usr/local/bin/ldid
 
@@ -69,7 +67,7 @@ jobs:
 
           cmake -S /tmp/Dobby -B /tmp/Dobby/build-ios \
             -G Ninja \
-            -Wno-dev \
+            -Wno-author \
             -DCMAKE_SYSTEM_NAME=Darwin \
             -DCMAKE_SYSTEM_PROCESSOR=arm64 \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -79,7 +77,11 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_TARGET=arm64-apple-ios15.0 \
             -DCMAKE_CXX_COMPILER_TARGET=arm64-apple-ios15.0 \
-            -DCMAKE_LINKER=ld64.lld \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DCMAKE_C_FLAGS="-fuse-ld=lld" \
+            -DCMAKE_CXX_FLAGS="-fuse-ld=lld" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=lld" \
             -DARCH=arm64 \
             -DDOBBY_GENERATE_SHARED=OFF \
             -DDOBBY_BUILD_EXAMPLE=OFF \
@@ -93,16 +95,18 @@ jobs:
           test -f "$LIB_PATH"
           cp "$LIB_PATH" "$GITHUB_WORKSPACE/libs/libdobby.a"
 
-          # Vá dobby.h tránh lỗi Clang modules
           python3 - <<'PY'
           from pathlib import Path
-          hdr = Path("include/dobby.h")
-          txt = hdr.read_text(encoding="utf-8")
-          txt = txt.replace("#include <stdint.h>\n", "").replace("#include <sys/types.h>\n", "")
-          prefix = "#import <stdint.h>\n#import <sys/types.h>\n\n"
-          if not txt.startswith("#import <stdint.h>"):
-              txt = prefix + txt
-          hdr.write_text(txt, encoding="utf-8")
+
+          hdr = Path("$GITHUB_WORKSPACE/include/dobby.h") if Path("$GITHUB_WORKSPACE/include/dobby.h").exists() else Path("include/dobby.h")
+          if hdr.exists():
+              txt = hdr.read_text(encoding="utf-8")
+              txt = txt.replace("#include <stdint.h>\n", "").replace("#include <sys/types.h>\n", "")
+              prefix = "#import <stdint.h>\n#import <sys/types.h>\n\n"
+              if not txt.startswith("#import <stdint.h>"):
+                  txt = prefix + txt
+              hdr.write_text(txt, encoding="utf-8")
+              print("Patched dobby.h successfully")
           PY
 
           ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
