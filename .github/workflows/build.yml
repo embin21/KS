@@ -1,4 +1,4 @@
-name: Build KS Tweak macOS
+name: Build KS Tweak Ubuntu
 
 on:
   push:
@@ -7,34 +7,43 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Build Tools & Theos
+      - name: Install Linux Toolchain, Theos & iOS SDK
         run: |
           set -e
-          brew install cmake ninja ldid
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build clang lld llvm git curl unzip zip fakeroot
+
           export THEOS="$GITHUB_WORKSPACE/theos"
           export CI=1
-          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+
+          # Tải iOS SDK (16.5) để cross-compile arm64-apple-ios trên Ubuntu
+          mkdir -p "$THEOS/sdks"
+          curl -L -o /tmp/iPhoneOS16.5.sdk.tar.xz "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
+          tar -xf /tmp/iPhoneOS16.5.sdk.tar.xz -C "$THEOS/sdks/"
+
+          # Tải ldid bản Linux x86_64 để ký Mach-O
+          curl -L -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_linux_x86_64"
+          chmod +x /tmp/ldid
+          sudo mv /tmp/ldid /usr/local/bin/ldid
 
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           echo "$THEOS/bin" >> "$GITHUB_PATH"
 
-      - name: Build Static Dobby (arm64 iOS)
+      - name: Build Static Dobby (arm64 iOS on Ubuntu)
         run: |
           set -e
-          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          CC_BIN=$(xcrun --sdk iphoneos --find clang)
-          CXX_BIN=$(xcrun --sdk iphoneos --find clang++)
-
+          export THEOS="$GITHUB_WORKSPACE/theos"
+          SDK_PATH=$(find "$THEOS/sdks" -maxdepth 1 -name "iPhoneOS*.sdk" | head -n 1)
+          test -d "$SDK_PATH"
           echo "SDK_PATH=$SDK_PATH"
-          echo "CC_BIN=$CC_BIN"
-          echo "CXX_BIN=$CXX_BIN"
 
           git clone --depth 1 https://github.com/jmpews/Dobby.git /tmp/Dobby
 
@@ -66,41 +75,37 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
-            -DCMAKE_C_COMPILER="$CC_BIN" \
-            -DCMAKE_CXX_COMPILER="$CXX_BIN" \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_TARGET=arm64-apple-ios15.0 \
+            -DCMAKE_CXX_COMPILER_TARGET=arm64-apple-ios15.0 \
+            -DCMAKE_LINKER=ld64.lld \
             -DARCH=arm64 \
             -DDOBBY_GENERATE_SHARED=OFF \
             -DDOBBY_BUILD_EXAMPLE=OFF \
             -DDOBBY_BUILD_TEST=OFF
 
-          cmake --build /tmp/Dobby/build-ios -j$(sysctl -n hw.ncpu)
+          cmake --build /tmp/Dobby/build-ios -j$(nproc)
 
           mkdir -p "$GITHUB_WORKSPACE/include" "$GITHUB_WORKSPACE/libs"
           cp /tmp/Dobby/include/dobby.h "$GITHUB_WORKSPACE/include/"
           LIB_PATH=$(find /tmp/Dobby/build-ios -name "libdobby.a" | head -n 1)
           test -f "$LIB_PATH"
           cp "$LIB_PATH" "$GITHUB_WORKSPACE/libs/libdobby.a"
-          ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
 
-      - name: Patch dobby.h for Clang Modules
-        run: |
-          set -e
+          # Vá dobby.h tránh lỗi Clang modules
           python3 - <<'PY'
           from pathlib import Path
-
           hdr = Path("include/dobby.h")
-          if hdr.exists():
-              txt = hdr.read_text(encoding="utf-8")
-              txt = txt.replace("#include <stdint.h>\n", "")
-              txt = txt.replace("#include <sys/types.h>\n", "")
-              prefix = "#import <stdint.h>\n#import <sys/types.h>\n\n"
-              if not txt.startswith("#import <stdint.h>"):
-                  txt = prefix + txt
-              hdr.write_text(txt, encoding="utf-8")
-              print("Patched include/dobby.h successfully")
-          else:
-              print("Warning: include/dobby.h not found")
+          txt = hdr.read_text(encoding="utf-8")
+          txt = txt.replace("#include <stdint.h>\n", "").replace("#include <sys/types.h>\n", "")
+          prefix = "#import <stdint.h>\n#import <sys/types.h>\n\n"
+          if not txt.startswith("#import <stdint.h>"):
+              txt = prefix + txt
+          hdr.write_text(txt, encoding="utf-8")
           PY
+
+          ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
 
       - name: Build KS Dylib & Package
         env:
@@ -109,7 +114,7 @@ jobs:
           set -e
           export THEOS="$GITHUB_WORKSPACE/theos"
           make clean
-          make package DEBUG=0 FINALPACKAGE=1 || make -j$(sysctl -n hw.ncpu)
+          make package DEBUG=0 FINALPACKAGE=1 || make -j$(nproc)
 
       - name: Extract and Prepare Artifacts
         run: |
@@ -117,14 +122,7 @@ jobs:
           mkdir -p extracted artifacts_out
 
           if ls packages/*.deb 1>/dev/null 2>&1; then
-            if command -v dpkg-deb >/dev/null 2>&1; then
-              dpkg-deb -x packages/*.deb extracted/ || true
-            else
-              for deb in packages/*.deb; do
-                ar -x "$deb" --output extracted/ 2>/dev/null || true
-                tar -xf extracted/data.tar.* -C extracted/ 2>/dev/null || true
-              done
-            fi
+            dpkg-deb -x packages/*.deb extracted/ || true
           fi
 
           find .theos extracted -name "KS.dylib" -exec cp {} artifacts_out/ \; 2>/dev/null || true
@@ -132,11 +130,10 @@ jobs:
 
           ls -la artifacts_out/
           file artifacts_out/*.dylib 2>/dev/null || true
-          otool -L artifacts_out/*.dylib 2>/dev/null || true
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KS-macOS-Dobby-Outputs
+          name: KS-Ubuntu-Dobby-Outputs
           path: artifacts_out/*
           if-no-files-found: error
