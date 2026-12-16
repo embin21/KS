@@ -11,32 +11,28 @@
 #import "dobby.h"
 
 // ============================================================================
-// 1. CÔNG TẮC AN TOÀN (MẶC ĐỊNH TẮT HOOK RVA TRẢ VỀ -1 & TẮT GHI RAM)
+// 1. CÔNG TẮC AN TOÀN (BẬT DẦN TỪNG MỤC KHI TEST TRONG TRẬN)
 // ============================================================================
 #define UH_HOOK_CVM_UPDATE        0   // 0x6BA05A4 CharacterViewModel.Update
 #define UH_HOOK_PLAYERS_CTOR      0   // 0x6AE7070 PlayersView..ctor
 #define UH_HOOK_CAM_CTOR          0   // 0x7154398 RenderCameraView..ctor
-#define UH_HOOK_AUTO_AIM          0   // 0x6EEE154 ApplyAutoAimIfNeeded
-#define UH_HOOK_SPREAD_INTERP     0   // 0x24AEFD0 WeaponSpread.Interpolate
+#define UH_ENABLE_ESP_DRAW        0   // Đổi sang 1 khi muốn bật khung vẽ ESP trên overlay
 
-#define UH_ENABLE_RAM_WRITES      0   // Chỉ bật 1 khi đã có instance hợp lệ & test riêng từng mục
+#define UH_ENABLE_RAM_WRITES      0
 #define UH_ENABLE_COMPANION_LOADER 1
 
 // ============================================================================
-// 2. RVA & OFFSET ĐÃ GHÉP TỪ DỮ LIỆU URBAN HEAT
+// 2. RVA & OFFSET TỪ DỮ LIỆU URBAN HEAT
 // ============================================================================
 #define UH_RVA_CVM_UPDATE         0x6BA05A4ULL
 #define UH_RVA_PLAYERS_CTOR       0x6AE7070ULL
 #define UH_RVA_CAM_CTOR           0x7154398ULL
-#define UH_RVA_AUTO_AIM           0x6EEE154ULL
-#define UH_RVA_SPREAD_INTERP      0x24AEFD0ULL
 
 #define UH_RVA_PC_GET_COUNT       0x6B9AE98ULL
 #define UH_RVA_PC_GET_CLIENT      0x6B9AEE4ULL
 #define UH_RVA_PC_FIND_VM         0x6B9B008ULL
 #define UH_RVA_RW_GET_INSTANCE    0x71C0D90ULL
 #define UH_RVA_CAM_W2S            0x8475248ULL
-#define UH_RVA_AA_CORRECTION      0x6EEDE08ULL
 
 #define UH_OFF_PC_MAP             0x40ULL
 #define UH_OFF_PC_VIEW_MODELS     0x48ULL
@@ -52,20 +48,15 @@
 #define UH_OFF_HEALTH_CURRENT     0x0ULL
 #define UH_OFF_HEALTH_MAX         0x4ULL
 
-#define UH_OFF_INPUT_RAW_NO_AA    0x194ULL
-#define UH_OFF_INPUT_ACCUM_ROT    0x1D8ULL
-
 #define UH_OFF_RW_ENTITIES        0x20ULL
 #define UH_OFF_RW_CAM_POS         0x30ULL
-#define UH_OFF_RW_RENDER_ENTS     0x48ULL
 
-// Offset chuẩn IL2CPP List<T> & Array
 #define UH_OFF_LIST_ITEMS         0x10ULL
 #define UH_OFF_LIST_SIZE          0x18ULL
 #define UH_OFF_ARRAY_FIRST_ELEM   0x20ULL
 
 // ============================================================================
-// 3. TRẠNG THÁI RUNTIME, LOADER & ĐỌC/GHI AN TOÀN
+// 3. KIỂU DỮ LIỆU & TRẠNG THÁI RUNTIME
 // ============================================================================
 typedef struct {
     float x;
@@ -83,29 +74,26 @@ typedef struct {
     UHVec3 centerPos;
 } UHCharInfo;
 
+typedef UHVec3 (*UHWorldToScreenFn)(void *cameraObj, UHVec3 worldPos);
+typedef void* (*UHGetMainCameraFn)(void);
+
 static uintptr_t g_unityBase = 0;
+static uintptr_t g_textStart = 0;
+static uintptr_t g_textEnd = 0;
 static NSString *g_unityImageName = @"None";
 
-static int g_retCVM = -999;
-static int g_retPlayers = -999;
-static int g_retCam = -999;
-static int g_retAutoAim = -999;
-static int g_retSpread = -999;
 static int g_activeHookCount = 0;
-
 static volatile uint64_t g_cvmHits = 0;
 static volatile uint64_t g_playerCtorHits = 0;
 static volatile uint64_t g_camCtorHits = 0;
-static volatile uint64_t g_autoAimHits = 0;
-static volatile uint64_t g_spreadHits = 0;
 
 static volatile uintptr_t g_livePlayerCol = 0;
 static volatile uintptr_t g_liveClientVM = 0;
-static volatile uintptr_t g_liveInputModel = 0;
 
 static BOOL g_loaderRan = NO;
 static NSString *g_loaderStatus = @"Loader: Chờ";
-static NSString *g_lastDiagSummary = @"Chưa đọc snapshot thực thể";
+static NSString *g_probeReport = @"Chưa dò RVA chuẩn";
+static NSString *g_lastDiagSummary = @"Chưa đọc snapshot";
 
 static BOOL UHPtrAligned(const void *p, size_t align) {
     if (!p || align == 0) return NO;
@@ -145,29 +133,92 @@ static BOOL UHReadSafe(uintptr_t addr, void *outBuf, size_t len) {
     return (kr == KERN_SUCCESS && outSize == len);
 }
 
-static BOOL UHWriteSafe(uintptr_t addr, const void *inBuf, size_t len) {
-#if !UH_ENABLE_RAM_WRITES
-    (void)addr; (void)inBuf; (void)len;
-    return NO;
-#else
-    if (!inBuf || len == 0 || !UHAddrReadable(addr, len)) return NO;
-    kern_return_t protKr = vm_protect(mach_task_self(),
-                                     (vm_address_t)addr,
-                                     len,
-                                     FALSE,
-                                     VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-    if (protKr != KERN_SUCCESS) return NO;
+// ============================================================================
+// 4. DÒ RVA CHUẨN TRONG VÙNG __TEXT THỰC THI CỦA UNITYFRAMEWORK
+// ============================================================================
+static void UHDetectTextBounds(uintptr_t baseAddr) {
+    g_textStart = 0;
+    g_textEnd = 0;
+    if (!baseAddr || !UHAddrReadable(baseAddr, sizeof(struct mach_header_64))) return;
 
-    kern_return_t writeKr = vm_write(mach_task_self(),
-                                     (vm_address_t)addr,
-                                     (vm_offset_t)inBuf,
-                                     (mach_msg_type_number_t)len);
-    return (writeKr == KERN_SUCCESS);
-#endif
+    const struct mach_header_64 *hdr = (const struct mach_header_64 *)baseAddr;
+    if (hdr->magic != MH_MAGIC_64) return;
+
+    uint8_t *cmdPtr = (uint8_t *)(hdr + 1);
+    for (uint32_t i = 0; i < hdr->ncmds; i++) {
+        struct load_command *lc = (struct load_command *)cmdPtr;
+        if (lc->cmd == LC_SEGMENT_64) {
+            struct segment_command_64 *seg = (struct segment_command_64 *)cmdPtr;
+            if (strcmp(seg->segname, "__TEXT") == 0) {
+                g_textStart = baseAddr;
+                g_textEnd = baseAddr + (uintptr_t)seg->vmsize;
+                break;
+            }
+        }
+        cmdPtr += lc->cmdsize;
+    }
+}
+
+static BOOL UHIsValidExecRVA(uint64_t rva) {
+    if (!g_unityBase || rva == 0 || (rva & 0x3ULL) != 0) return NO;
+    uintptr_t addr = g_unityBase + (uintptr_t)rva;
+    if (g_textStart > 0 && g_textEnd > g_textStart) {
+        if (addr < g_textStart || (addr + 16) > g_textEnd) return NO;
+    }
+
+    vm_address_t qAddr = (vm_address_t)addr;
+    vm_size_t qSize = 0;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    vm_region_basic_info_data_64_t info;
+    mach_port_t objName = MACH_PORT_NULL;
+
+    kern_return_t kr = vm_region_64(mach_task_self(), &qAddr, &qSize, VM_REGION_BASIC_INFO_COUNT_64,
+                                   (vm_region_info_t)&info, &count, &objName);
+    if (kr != KERN_SUCCESS) return NO;
+    if ((info.protection & (VM_PROT_READ | VM_PROT_EXECUTE)) != (VM_PROT_READ | VM_PROT_EXECUTE)) {
+        return NO;
+    }
+
+    uint32_t insn = 0;
+    if (!UHReadSafe(addr, &insn, sizeof(insn))) return NO;
+    return (insn != 0x00000000U && insn != 0xFFFFFFFFU);
+}
+
+static void UHProbeCandidateRVAs(void) {
+    if (!g_unityBase) {
+        g_probeReport = @"RVA Probe: Chưa có base UnityFramework";
+        return;
+    }
+    if (g_textEnd == 0) {
+        UHDetectTextBounds(g_unityBase);
+    }
+
+    struct {
+        const char *tag;
+        uint64_t rva;
+    } items[] = {
+        { @"CVM", UH_RVA_CVM_UPDATE },
+        { @"Ply", UH_RVA_PLAYERS_CTOR },
+        { @"Cam", UH_RVA_CAM_CTOR },
+        { @"W2S", UH_RVA_CAM_W2S },
+        { @"RW",  UH_RVA_RW_GET_INSTANCE }
+    };
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (int i = 0; i < 5; i++) {
+        BOOL ok = UHIsValidExecRVA(items[i].rva);
+        [parts addObject:[NSString stringWithFormat:@"%@:%@", items[i].tag, ok ? @"OK" : @"BAD"]];
+    }
+
+    unsigned long long spanMB = (g_textEnd > g_textStart)
+        ? (unsigned long long)((g_textEnd - g_textStart) / (1024ULL * 1024ULL))
+        : 0ULL;
+    g_probeReport = [NSString stringWithFormat:@"__TEXT ~%lluMB | %@",
+                     spanMB, [parts componentsJoinedByString:@" "]];
 }
 
 // ============================================================================
-// 4. ĐỌC AN TOÀN DANH SÁCH _viewModels (+0x48) & THÔNG TIN CHARACTERVIEWMODEL
+// 5. ĐỌC SNAPSHOT THỰC THỂ & CHIẾU TỌA ĐỘ 3D -> 2D
 // ============================================================================
 static NSUInteger UHSnapshotViewModels(uintptr_t pcPtr, UHCharInfo *outArr, NSUInteger maxCount) {
     if (!outArr || maxCount == 0 || !UHPtrAligned((const void *)pcPtr, sizeof(void *))) return 0;
@@ -176,12 +227,6 @@ static NSUInteger UHSnapshotViewModels(uintptr_t pcPtr, UHCharInfo *outArr, NSUI
     if (UHReadSafe(pcPtr + UH_OFF_PC_CLIENT_VM, &cliPtr, sizeof(cliPtr)) &&
         UHPtrAligned((const void *)cliPtr, sizeof(void *))) {
         g_liveClientVM = cliPtr;
-    }
-
-    uintptr_t inpPtr = 0;
-    if (UHReadSafe(pcPtr + UH_OFF_PC_INPUT_MODEL, &inpPtr, sizeof(inpPtr)) &&
-        UHPtrAligned((const void *)inpPtr, sizeof(void *))) {
-        g_liveInputModel = inpPtr;
     }
 
     uintptr_t listPtr = 0;
@@ -241,40 +286,25 @@ static NSUInteger UHSnapshotViewModels(uintptr_t pcPtr, UHCharInfo *outArr, NSUI
 }
 
 static void UHRefreshEntityDiagnostics(void) {
+    UHProbeCandidateRVAs();
     uintptr_t pc = g_livePlayerCol;
     if (!UHPtrAligned((const void *)pc, sizeof(void *))) {
-        g_lastDiagSummary = @"Chưa bắt được PlayerCollectionModel sống trong trận";
+        g_lastDiagSummary = @"Chưa bắt được PlayerCollectionModel sống";
         return;
     }
 
     UHCharInfo list[8];
     memset(list, 0, sizeof(list));
     NSUInteger n = UHSnapshotViewModels(pc, list, 8);
-
-    NSMutableString *sb = [NSMutableString stringWithFormat:
-                         @"PC: 0x%llx | CVM count: %lu\nCliVM: 0x%llx | Inp: 0x%llx\n",
+    g_lastDiagSummary = [NSString stringWithFormat:
+                         @"PC: 0x%llx | CVM: %lu | CliVM: 0x%llx",
                          (unsigned long long)pc,
                          (unsigned long)n,
-                         (unsigned long long)g_liveClientVM,
-                         (unsigned long long)g_liveInputModel];
-
-    for (NSUInteger i = 0; i < MIN(n, (NSUInteger)4); i++) {
-        [sb appendFormat:@"#%lu %@%@ HP:%.0f/%.0f (%.1f,%.1f,%.1f)\n",
-         (unsigned long)i,
-         list[i].isClient ? @"[YOU]" : @"",
-         list[i].isAlly ? @"[ALLY]" : @"[FOE]",
-         list[i].hp,
-         list[i].maxHp,
-         list[i].centerPos.x,
-         list[i].centerPos.y,
-         list[i].centerPos.z];
-    }
-
-    g_lastDiagSummary = [sb copy];
+                         (unsigned long long)g_liveClientVM];
 }
 
 // ============================================================================
-// 5. LOADER DYLIB PHỤ TRỢ AN TOÀN
+// 6. LOADER DYLIB PHỤ TRỢ AN TOÀN
 // ============================================================================
 static BOOL UHIsAlreadyLoadedPath(const char *candidatePath) {
     if (!candidatePath || candidatePath[0] == '\0') return NO;
@@ -355,7 +385,7 @@ static void UHRunTweakLoader(void) {
 }
 
 // ============================================================================
-// 6. HOOK CÓ KIỂM SOÁT CHO CÁC RVA ĐÃ GHÉP
+// 7. HOOK CÓ KIỂM SOÁT
 // ============================================================================
 static void (*orig_CVM_Update)(void *self, void *gameState, uint64_t entity, void *rawInputRef, void *playerCol) = NULL;
 static void hooked_CVM_Update(void *self, void *gameState, uint64_t entity, void *rawInputRef, void *playerCol) {
@@ -363,9 +393,7 @@ static void hooked_CVM_Update(void *self, void *gameState, uint64_t entity, void
     if (UHPtrAligned(playerCol, sizeof(void *))) {
         g_livePlayerCol = (uintptr_t)playerCol;
     }
-    if (orig_CVM_Update) {
-        orig_CVM_Update(self, gameState, entity, rawInputRef, playerCol);
-    }
+    if (orig_CVM_Update) orig_CVM_Update(self, gameState, entity, rawInputRef, playerCol);
 }
 
 static void (*orig_Players_Ctor)(void *a0, void *a1, void *a2, void *a3, void *a4) = NULL;
@@ -387,45 +415,34 @@ static void hooked_Cam_Ctor(void *a0, void *a1, void *a2, void *a3, void *a4) {
     if (orig_Cam_Ctor) orig_Cam_Ctor(a0, a1, a2, a3, a4);
 }
 
-static void (*orig_AutoAim)(void *a0, void *a1, void *a2, void *a3, void *a4) = NULL;
-static void hooked_AutoAim(void *a0, void *a1, void *a2, void *a3, void *a4) {
-    g_autoAimHits++;
-    if (orig_AutoAim) orig_AutoAim(a0, a1, a2, a3, a4);
-}
-
-static void (*orig_Spread_Interp)(void *a0, void *a1, float a2, void *a3, void *a4) = NULL;
-static void hooked_Spread_Interp(void *a0, void *a1, float a2, void *a3, void *a4) {
-    g_spreadHits++;
-    if (orig_Spread_Interp) orig_Spread_Interp(a0, a1, a2, a3, a4);
-}
-
-static void UHInstallOneHook(BOOL enabled, uint64_t rva, void *hookFn, void **origOut, int *retOut) {
+static void UHInstallHookIfValid(BOOL enabled, uint64_t rva, void *hookFn, void **origOut) {
     if (!enabled || !g_unityBase || !rva || !hookFn) return;
+    if (!UHIsValidExecRVA(rva)) return;
     void *origTmp = NULL;
     int st = DobbyHook((void *)(g_unityBase + (uintptr_t)rva), hookFn, &origTmp);
-    if (retOut) *retOut = st;
     if (st == 0 && origTmp != NULL) {
         if (origOut) *origOut = origTmp;
         g_activeHookCount++;
-    } else {
-        if (origOut) *origOut = NULL;
+    } else if (origOut) {
+        *origOut = NULL;
     }
 }
 
 static void UHInstallConfiguredHooks(uintptr_t base, const char *path) {
     if (!base || g_unityBase != 0) return;
     g_unityBase = base;
+    UHDetectTextBounds(base);
+    UHProbeCandidateRVAs();
+
     if (path) {
         const char *slash = strrchr(path, '/');
         NSString *nm = [NSString stringWithUTF8String:(slash ? slash + 1 : path)];
         if (nm.length > 0) g_unityImageName = nm;
     }
 
-    UHInstallOneHook(UH_HOOK_CVM_UPDATE, UH_RVA_CVM_UPDATE, (void *)&hooked_CVM_Update, (void **)&orig_CVM_Update, &g_retCVM);
-    UHInstallOneHook(UH_HOOK_PLAYERS_CTOR, UH_RVA_PLAYERS_CTOR, (void *)&hooked_Players_Ctor, (void **)&orig_Players_Ctor, &g_retPlayers);
-    UHInstallOneHook(UH_HOOK_CAM_CTOR, UH_RVA_CAM_CTOR, (void *)&hooked_Cam_Ctor, (void **)&orig_Cam_Ctor, &g_retCam);
-    UHInstallOneHook(UH_HOOK_AUTO_AIM, UH_RVA_AUTO_AIM, (void *)&hooked_AutoAim, (void **)&orig_AutoAim, &g_retAutoAim);
-    UHInstallOneHook(UH_HOOK_SPREAD_INTERP, UH_RVA_SPREAD_INTERP, (void *)&hooked_Spread_Interp, (void **)&orig_Spread_Interp, &g_retSpread);
+    UHInstallHookIfValid(UH_HOOK_CVM_UPDATE, UH_RVA_CVM_UPDATE, (void *)&hooked_CVM_Update, (void **)&orig_CVM_Update);
+    UHInstallHookIfValid(UH_HOOK_PLAYERS_CTOR, UH_RVA_PLAYERS_CTOR, (void *)&hooked_Players_Ctor, (void **)&orig_Players_Ctor);
+    UHInstallHookIfValid(UH_HOOK_CAM_CTOR, UH_RVA_CAM_CTOR, (void *)&hooked_Cam_Ctor, (void **)&orig_Cam_Ctor);
 }
 
 static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
@@ -444,7 +461,7 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
 }
 
 // ============================================================================
-// 7. GIAO DIỆN NỔI XUYÊN CHẠM
+// 8. GIAO DIỆN NỔI XUYÊN CHẠM & KHUNG VẼ ESP
 // ============================================================================
 @interface UHPassThroughWindow : UIWindow @end
 @implementation UHPassThroughWindow
@@ -463,13 +480,18 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
 
 @interface UHMenuController : NSObject
 @property (nonatomic, strong) UHPassThroughWindow *win;
+@property (nonatomic, strong) UIView *espCanvas;
 @property (nonatomic, strong) UIButton *toggleBtn;
 @property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UITextView *infoView;
+@property (nonatomic, strong) NSTimer *espTimer;
+@property (nonatomic, assign) BOOL espEnabled;
 + (instancetype)shared;
 - (void)installIfNeeded;
 - (void)togglePanel;
+- (void)toggleESP;
 - (void)refreshInfo;
+- (void)redrawESP;
 - (void)handlePan:(UIPanGestureRecognizer *)pan;
 @end
 
@@ -507,6 +529,7 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
     if (self.win) return;
     if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
 
+    self.espEnabled = (UH_ENABLE_ESP_DRAW != 0);
     CGRect bounds = [self landscapeBounds];
     UIWindowScene *scene = [self activeScene];
     self.win = scene ? [[UHPassThroughWindow alloc] initWithWindowScene:scene]
@@ -522,6 +545,11 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
     vc.view.backgroundColor = [UIColor clearColor];
     self.win.rootViewController = vc;
 
+    self.espCanvas = [[UIView alloc] initWithFrame:bounds];
+    self.espCanvas.backgroundColor = [UIColor clearColor];
+    self.espCanvas.userInteractionEnabled = NO;
+    [vc.view addSubview:self.espCanvas];
+
     self.toggleBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     self.toggleBtn.frame = CGRectMake(20, 64, 46, 46);
     self.toggleBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.85];
@@ -535,7 +563,7 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
     [self.toggleBtn addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
     [vc.view addSubview:self.toggleBtn];
 
-    self.panel = [[UIView alloc] initWithFrame:CGRectMake(76, 44, 360, 232)];
+    self.panel = [[UIView alloc] initWithFrame:CGRectMake(76, 44, 370, 240)];
     self.panel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.90];
     self.panel.layer.cornerRadius = 10.0;
     self.panel.layer.borderWidth = 1.0;
@@ -543,19 +571,26 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
     self.panel.hidden = YES;
     [vc.view addSubview:self.panel];
 
-    UIButton *readBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    readBtn.frame = CGRectMake(12, 10, 160, 30);
-    [readBtn setTitle:@"Đọc Snapshot CVM" forState:UIControlStateNormal];
-    [readBtn addTarget:self action:@selector(onReadTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.panel addSubview:readBtn];
+    UIButton *probeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    probeBtn.frame = CGRectMake(12, 10, 125, 30);
+    [probeBtn setTitle:@"Dò RVA & CVM" forState:UIControlStateNormal];
+    [probeBtn addTarget:self action:@selector(onProbeTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.panel addSubview:probeBtn];
+
+    UIButton *espBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    espBtn.frame = CGRectMake(144, 10, 125, 30);
+    [espBtn setTitle:(self.espEnabled ? @"ESP: BẬT" : @"ESP: TẮT") forState:UIControlStateNormal];
+    espBtn.tag = 701;
+    [espBtn addTarget:self action:@selector(toggleESP) forControlEvents:UIControlEventTouchUpInside];
+    [self.panel addSubview:espBtn];
 
     UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    hideBtn.frame = CGRectMake(280, 10, 68, 30);
+    hideBtn.frame = CGRectMake(288, 10, 70, 30);
     [hideBtn setTitle:@"Ẩn" forState:UIControlStateNormal];
     [hideBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
     [self.panel addSubview:hideBtn];
 
-    self.infoView = [[UITextView alloc] initWithFrame:CGRectMake(12, 46, 336, 174)];
+    self.infoView = [[UITextView alloc] initWithFrame:CGRectMake(12, 46, 346, 182)];
     self.infoView.editable = NO;
     self.infoView.selectable = NO;
     self.infoView.backgroundColor = [UIColor clearColor];
@@ -565,9 +600,106 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
 
     self.win.hidden = NO;
     [self refreshInfo];
+
+    if (!self.espTimer) {
+        self.espTimer = [NSTimer scheduledTimerWithTimeInterval:0.03 repeats:YES block:^(NSTimer * _Nonnull t) {
+            (void)t;
+            [[UHMenuController shared] redrawESP];
+        }];
+    }
 }
 
-- (void)onReadTapped {
+- (void)toggleESP {
+    self.espEnabled = !self.espEnabled;
+    UIButton *btn = [self.panel viewWithTag:701];
+    if ([btn isKindOfClass:[UIButton class]]) {
+        [btn setTitle:(self.espEnabled ? @"ESP: BẬT" : @"ESP: TẮT") forState:UIControlStateNormal];
+    }
+    if (!self.espEnabled) {
+        for (UIView *v in self.espCanvas.subviews) [v removeFromSuperview];
+        if (self.espCanvas.layer.sublayers) {
+            for (CALayer *l in [self.espCanvas.layer.sublayers copy]) [l removeFromSuperlayer];
+        }
+    }
+}
+
+- (void)redrawESP {
+    if (!self.espCanvas) return;
+
+    for (UIView *v in self.espCanvas.subviews) [v removeFromSuperview];
+    if (self.espCanvas.layer.sublayers) {
+        for (CALayer *l in [self.espCanvas.layer.sublayers copy]) [l removeFromSuperlayer];
+    }
+
+    if (!self.espEnabled || !g_unityBase || !UHIsValidExecRVA(UH_RVA_CAM_W2S)) return;
+
+    uintptr_t pc = g_livePlayerCol;
+    if (!UHPtrAligned((const void *)pc, sizeof(void *))) return;
+
+    UHCharInfo chars[16];
+    memset(chars, 0, sizeof(chars));
+    NSUInteger count = UHSnapshotViewModels(pc, chars, 16);
+    if (count == 0) return;
+
+    UHGetMainCameraFn fnGetCam = (UHGetMainCameraFn)dlsym(RTLD_DEFAULT, "UnityEngine_Camera__get_main_Injected");
+    void *camObj = fnGetCam ? fnGetCam() : NULL;
+    if (!UHPtrAligned(camObj, sizeof(void *))) return;
+
+    UHWorldToScreenFn fnW2S = (UHWorldToScreenFn)(g_unityBase + (uintptr_t)UH_RVA_CAM_W2S);
+    CGFloat w = self.espCanvas.bounds.size.width;
+    CGFloat h = self.espCanvas.bounds.size.height;
+
+    for (NSUInteger i = 0; i < count; i++) {
+        if (chars[i].isClient || chars[i].isAlly) continue;
+        if (chars[i].hp <= 0.0f && chars[i].maxHp > 0.0f) continue;
+
+        UHVec3 footW = { chars[i].centerPos.x, chars[i].centerPos.y - 0.85f, chars[i].centerPos.z };
+        UHVec3 headW = chars[i].eyePos;
+        if (!isfinite(headW.x) || !isfinite(headW.y) || !isfinite(headW.z) ||
+            (fabsf(headW.x) < 0.001f && fabsf(headW.y) < 0.001f && fabsf(headW.z) < 0.001f)) {
+            headW = (UHVec3){ chars[i].centerPos.x, chars[i].centerPos.y + 0.85f, chars[i].centerPos.z };
+        }
+
+        UHVec3 footS = fnW2S(camObj, footW);
+        UHVec3 headS = fnW2S(camObj, headW);
+        if (footS.z <= 0.1f || headS.z <= 0.1f) continue;
+
+        CGFloat footX = footS.x;
+        CGFloat headX = headS.x;
+        CGFloat footY = h - footS.y;
+        CGFloat headY = h - headS.y;
+        if (!isfinite(footX) || !isfinite(headX) || !isfinite(footY) || !isfinite(headY)) continue;
+        if (headY >= footY) continue;
+
+        CGFloat boxH = MAX(14.0, MIN(h * 0.8, footY - headY));
+        CGFloat boxW = MAX(8.0, boxH * 0.48);
+        CGFloat cx = (headX + footX) * 0.5;
+        CGFloat topY = headY;
+        if (cx < 0.0 || cx > w || topY < 0.0 || topY > h) continue;
+
+        UIView *box = [[UIView alloc] initWithFrame:CGRectMake(cx - boxW * 0.5, topY, boxW, boxH)];
+        box.layer.borderColor = [UIColor redColor].CGColor;
+        box.layer.borderWidth = 1.5;
+        [self.espCanvas addSubview:box];
+
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(68.0, boxW + 26.0), 14)];
+        lbl.text = [NSString stringWithFormat:@"#%lu HP:%.0f", (unsigned long)i, chars[i].hp];
+        lbl.textColor = [UIColor yellowColor];
+        lbl.font = [UIFont systemFontOfSize:9 weight:UIFontWeightBold];
+        [box addSubview:lbl];
+
+        CAShapeLayer *line = [CAShapeLayer layer];
+        UIBezierPath *path = [UIBezierPath bezierPath];
+        [path moveToPoint:CGPointMake(w * 0.5, 0.0)];
+        [path addLineToPoint:CGPointMake(cx, topY)];
+        line.path = path.CGPath;
+        line.strokeColor = [UIColor redColor].CGColor;
+        line.lineWidth = 1.0;
+        [self.espCanvas.layer addSublayer:line];
+    }
+}
+
+- (void)onProbeTapped {
     UHRefreshEntityDiagnostics();
     [self refreshInfo];
 }
@@ -583,16 +715,12 @@ static void UHOnDyldImage(const struct mach_header *mh, intptr_t slide) {
 - (void)refreshInfo {
     if (!self.infoView) return;
     self.infoView.text = [NSString stringWithFormat:
-                          @"Img: %@ @ 0x%llx | Hooks:%d\n%@\nHits CVM:%llu Ply:%llu Cam:%llu Aim:%llu Spr:%llu\n%@",
+                          @"Img: %@ @ 0x%llx | Hooks:%d\n%@\n%@\n%@",
                           g_unityImageName,
                           (unsigned long long)g_unityBase,
                           g_activeHookCount,
                           g_loaderStatus,
-                          (unsigned long long)g_cvmHits,
-                          (unsigned long long)g_playerCtorHits,
-                          (unsigned long long)g_camCtorHits,
-                          (unsigned long long)g_autoAimHits,
-                          (unsigned long long)g_spreadHits,
+                          g_probeReport,
                           g_lastDiagSummary];
 }
 
