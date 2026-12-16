@@ -6,8 +6,8 @@
 #import <string.h>
 #import "dobby.h"
 
-// Chỉ bật 1 RVA đầu tiên để test an toàn
-#define UH_HOOK_CVM       1
+// Tắt hết hook RVA để kiểm tra xem văng sau 2s có phải do hook hay do màn load/game
+#define UH_HOOK_CVM       0
 #define UH_HOOK_INPUT     0
 #define UH_HOOK_AA        0
 #define UH_HOOK_SPREAD    0
