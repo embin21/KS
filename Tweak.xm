@@ -195,7 +195,7 @@ static void hooked_CVM_Update(void *a0, void *a1, void *a2, void *a3, void *a4) 
         g_livePlayerCollection = (uintptr_t)a4;
         uintptr_t cli = 0;
         if (UHReadSafe((uintptr_t)a4 + UH_OFF_PC_CLIENT_VM, &cli, sizeof(cli)) &&
-            UHPtrAligned(cli, sizeof(void *))) {
+            UHPtrAligned((const void *)cli, sizeof(void *))) {
             g_liveClientVM = cli;
         }
     }
@@ -222,7 +222,6 @@ static void UHTryInstallSafeHooks(uintptr_t base, const char *path) {
         orig_CVM_Update = (void (*)(void *, void *, void *, void *, void *))origTmp;
         g_activeHookCount++;
     } else {
-        // Không giữ con trỏ hook lỗi để tránh gọi nhầm
         orig_CVM_Update = NULL;
     }
 #else
