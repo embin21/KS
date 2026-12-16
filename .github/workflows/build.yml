@@ -101,7 +101,26 @@ jobs:
           LIB_PATH=$(find /tmp/Dobby/build-ios -name "libdobby.a" | head -n 1)
           test -f "$LIB_PATH"
           cp "$LIB_PATH" "$GITHUB_WORKSPACE/libs/libdobby.a"
-          llvm-ranlib "$GITHUB_WORKSPACE/libs/libdobby.a" || true
+
+          # Biên dịch lại các file .asm arm64 sang Mach-O object bằng llvm-mc và cập nhật vào libdobby.a
+          mkdir -p /tmp/dobby_macho_fix
+          cd /tmp/dobby_macho_fix
+          llvm-ar x "$GITHUB_WORKSPACE/libs/libdobby.a"
+
+          for asm_file in $(find /tmp/Dobby/source -name "*.asm"); do
+            base=$(basename "$asm_file")
+            obj_name="${base}.o"
+            if [ -f "$obj_name" ]; then
+              clang --target=arm64-apple-ios15.0 -E -x assembler-with-cpp -I/tmp/Dobby -I/tmp/Dobby/include -I/tmp/Dobby/source "$asm_file" -o "${base}.s"
+              llvm-mc -triple=arm64-apple-ios15.0 -filetype=obj "${base}.s" -o "$obj_name"
+              echo "Rebuilt Mach-O object for $obj_name"
+            fi
+          done
+
+          rm -f "$GITHUB_WORKSPACE/libs/libdobby.a"
+          llvm-ar rcs "$GITHUB_WORKSPACE/libs/libdobby.a" *.o
+          llvm-ranlib "$GITHUB_WORKSPACE/libs/libdobby.a"
+          cd "$GITHUB_WORKSPACE"
 
           python3 - <<'PY'
           from pathlib import Path
@@ -117,7 +136,6 @@ jobs:
               print("Patched include/dobby.h successfully")
           PY
 
-          llvm-nm -g "$GITHUB_WORKSPACE/libs/libdobby.a" | grep -i "DobbyHook" || true
           ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
 
       - name: Build KS Dylib & Package
