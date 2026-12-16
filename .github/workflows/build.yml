@@ -18,7 +18,7 @@ jobs:
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build clang lld llvm git curl unzip zip fakeroot python3
+          sudo apt-get install -y build-essential cmake ninja-build clang lld llvm git curl unzip zip fakeroot python3 file
 
           export THEOS="$GITHUB_WORKSPACE/theos"
           export CI=1
@@ -67,7 +67,7 @@ jobs:
 
           cmake -S /tmp/Dobby -B /tmp/Dobby/build-ios \
             -G Ninja \
-            -Wno-author \
+            -Wno-dev \
             -DCMAKE_SYSTEM_NAME=Darwin \
             -DCMAKE_SYSTEM_PROCESSOR=arm64 \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -82,12 +82,10 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fuse-ld=lld" \
             -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=lld" \
-            -DARCH=arm64 \
-            -DDOBBY_GENERATE_SHARED=OFF \
             -DDOBBY_BUILD_EXAMPLE=OFF \
             -DDOBBY_BUILD_TEST=OFF
 
-          cmake --build /tmp/Dobby/build-ios -j$(nproc)
+          cmake --build /tmp/Dobby/build-ios --target dobby_static -j$(nproc)
 
           mkdir -p "$GITHUB_WORKSPACE/include" "$GITHUB_WORKSPACE/libs"
           cp /tmp/Dobby/include/dobby.h "$GITHUB_WORKSPACE/include/"
@@ -98,7 +96,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          hdr = Path("$GITHUB_WORKSPACE/include/dobby.h") if Path("$GITHUB_WORKSPACE/include/dobby.h").exists() else Path("include/dobby.h")
+          hdr = Path("include/dobby.h")
           if hdr.exists():
               txt = hdr.read_text(encoding="utf-8")
               txt = txt.replace("#include <stdint.h>\n", "").replace("#include <sys/types.h>\n", "")
@@ -106,7 +104,7 @@ jobs:
               if not txt.startswith("#import <stdint.h>"):
                   txt = prefix + txt
               hdr.write_text(txt, encoding="utf-8")
-              print("Patched dobby.h successfully")
+              print("Patched include/dobby.h successfully")
           PY
 
           ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
