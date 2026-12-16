@@ -28,7 +28,6 @@ jobs:
           curl -fL -o /tmp/iPhoneOS16.5.sdk.tar.xz "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz"
           tar -xf /tmp/iPhoneOS16.5.sdk.tar.xz -C "$THEOS/sdks/"
 
-          # Tạo toolchain bin cho Theos trên Linux để trỏ tới clang / clang++ / ld.lld
           mkdir -p "$THEOS/toolchain/linux/iphone/bin"
           ln -sf /usr/bin/clang "$THEOS/toolchain/linux/iphone/bin/clang"
           ln -sf /usr/bin/clang++ "$THEOS/toolchain/linux/iphone/bin/clang++"
@@ -102,6 +101,7 @@ jobs:
           LIB_PATH=$(find /tmp/Dobby/build-ios -name "libdobby.a" | head -n 1)
           test -f "$LIB_PATH"
           cp "$LIB_PATH" "$GITHUB_WORKSPACE/libs/libdobby.a"
+          llvm-ranlib "$GITHUB_WORKSPACE/libs/libdobby.a" || true
 
           python3 - <<'PY'
           from pathlib import Path
@@ -117,16 +117,20 @@ jobs:
               print("Patched include/dobby.h successfully")
           PY
 
+          llvm-nm -g "$GITHUB_WORKSPACE/libs/libdobby.a" | grep -i "DobbyHook" || true
           ls -lh "$GITHUB_WORKSPACE/include/dobby.h" "$GITHUB_WORKSPACE/libs/libdobby.a"
 
       - name: Build KS Dylib & Package
         env:
           THEOS_DEVICE_IP: 127.0.0.1
+          LDFLAGS: "-fuse-ld=lld"
         run: |
           set -e
           export THEOS="$GITHUB_WORKSPACE/theos"
+          test -f "$GITHUB_WORKSPACE/libs/libdobby.a"
+          test -f "$GITHUB_WORKSPACE/include/dobby.h"
           make clean
-          make package DEBUG=0 FINALPACKAGE=1 || make -j$(nproc)
+          make package DEBUG=0 FINALPACKAGE=1 LDFLAGS="-fuse-ld=lld" || make -j$(nproc)
 
       - name: Extract and Prepare Artifacts
         run: |
